@@ -18,12 +18,14 @@
   }
   button { cursor:pointer; background:#2d4; color:#000; font-weight:bold; border:none; padding:12px; }
   button.alt { background:#48f; color:#fff; }
+  button.warn { background:#e85; color:#fff; }
+  button:disabled { background:#444; color:#888; cursor:not-allowed; }
   textarea { min-height:80px; resize:vertical; }
   #viewport { width:100%; height:260px; background:#0a0a0a; border-radius:8px; overflow:hidden; position:relative; }
   #viewport canvas { display:block; }
   #vpmsg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
             color:#666; font-size:12px; text-align:center; padding:10px; }
-  #status, #status2, #status3 { font-size:11px; color:#2d4; margin-top:6px; min-height:14px; }
+  #status, #status2, #status3 { font-size:11px; color:#2d4; margin-top:6px; min-height:14px; white-space:pre-wrap; }
   #timelabel { font-size:11px; color:#888; }
   input[type=range] { padding:0; }
   .tabs { display:flex; gap:4px; margin-bottom:6px; }
@@ -35,7 +37,11 @@
   #toy-list label { display:flex; align-items:center; gap:6px; font-size:11px; color:#ccc; padding:2px 0; cursor:pointer; margin:0; }
   #toy-list input[type=checkbox] { width:auto; margin:0; }
   #toy-selected { font-size:11px; color:#8f8; margin-top:4px; word-break:break-all; }
-  #info { font-size:11px; color:#aaa; margin-top:6px; line-height:1.5; }
+  #info { font-size:11px; color:#aaa; margin-top:6px; line-height:1.5; white-space:pre-wrap; }
+  #warn { font-size:11px; color:#fa5; margin-top:6px; white-space:pre-wrap; }
+  .mode-switch { display:flex; gap:6px; margin-bottom:8px; }
+  .mode-switch button { flex:1; background:#333; color:#ccc; font-size:12px; padding:8px; }
+  .mode-switch button.on { background:#48f; color:#fff; }
   @media (min-width:900px) {
     body { padding:16px; }
     #viewport { height:420px; }
@@ -55,6 +61,7 @@
       <input type="range" id="timeslider" min="0" max="1" step="0.01" value="0">
     </div>
     <div id="info"></div>
+    <div id="warn"></div>
   </div>
 
   <div class="card">
@@ -85,9 +92,15 @@
     </div>
 
     <div class="pane" id="tab-luau">
+      <label>Luau生成モード</label>
+      <div class="mode-switch">
+        <button id="mode-collect" class="on">収集UIのみ（軽量・API厳守）</button>
+        <button id="mode-full">フルリグ（3D出現＋IK＋anim）</button>
+      </div>
       <label>エグゼキューター用Luau</label>
-      <textarea id="luau-out" readonly style="min-height:200px"></textarea>
+      <textarea id="luau-out" readonly style="min-height:260px"></textarea>
       <button class="alt" id="btn-luau">Luauをコピー</button>
+      <button class="warn" id="btn-luau-regen">この条件で再生成</button>
       <div id="status3"></div>
     </div>
   </div>
@@ -97,44 +110,104 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
 <script>
 /* ================= 状態 ================= */
-const state = { name:'untitled', raw:null, expanded:null };
-
+const state = {
+  name:'untitled', raw:null, expanded:null, warnings:[],
+  luauMode: 'collect', // 'collect' | 'full'
+};
 const $ = id => document.getElementById(id);
 
-/* ================= TOYカタログ（最小限＋寸法参照用） ================= */
+/* ================= TOYカタログ ================= */
 const TOY_CATALOG = [
-  { id:"PalletLightBrown", cat:"基本", jp:"木製パレット板", w:10.2, h:0.58, d:10.2, mat:"WoodPlanks", colors:"#c4a47c", axis:"板", sp:5 },
-  { id:"LadderLightBrown", cat:"基本", jp:"木製ハシゴ", w:3.4, h:0.68, d:20.0, mat:"WoodPlanks", colors:"#ead7c6", axis:"Z長", sp:5 },
-  { id:"GlassBoxGray", cat:"ブロック", jp:"ガラスボックス（灰）", w:9, h:8.25, d:9, mat:"Glass", colors:"#1b2a35", axis:"立方/球", sp:5 },
-  { id:"TetracubeI", cat:"ブロック", jp:"テトラキューブ I（水色）", w:1.75, h:7, d:1.75, mat:"SmoothPlastic", colors:"#56bebe", axis:"Y縦", sp:5 },
-  { id:"TetracubeT", cat:"ブロック", jp:"テトラキューブ T（紫）", w:5.25, h:3.5, d:1.75, mat:"SmoothPlastic", colors:"#7049a2", axis:"X長", sp:5 },
-  { id:"HayBale", cat:"ブロック", jp:"干し草ブロック", w:4, h:2, d:2, mat:"Grass", colors:"#e2c188", axis:"X長", sp:5 },
-  { id:"BoxCrateWood", cat:"ブロック", jp:"木箱", w:4, h:2.04, d:3, mat:"WoodPlanks", colors:"#b5b19d", axis:"X横", sp:5 },
-  { id:"TractorRed", cat:"乗り物・機械", jp:"トラクター（赤）", w:9.43, h:8.06, d:6.24, mat:"Metal", colors:"#a83531", axis:"X横", sp:10 },
-  { id:"TractorGreen", cat:"乗り物・機械", jp:"トラクター（緑）", w:9.43, h:8.06, d:6.24, mat:"Metal", colors:"#4b974b", axis:"X横", sp:10 },
-  { id:"AnvilGray", cat:"武器・道具", jp:"金床", w:4.5, h:10.25, d:4, mat:"Metal", colors:"#5b5d69", axis:"Y縦", sp:5 },
-  { id:"ToolCleaver", cat:"武器・道具", jp:"肉切り包丁", w:2, h:1.38, d:0.13, mat:"Metal", colors:"#958988", axis:"X長", sp:5 },
-  { id:"BallMagicLight", cat:"照明・家電", jp:"魔法の光球", w:3, h:3, d:3, mat:"Neon", colors:"#5fc0ff", axis:"発光/立方/球", sp:10 },
+  { id:"PalletLightBrown", cat:"構造", jp:"木製パレット板", w:10.2, h:0.58, d:10.2, sp:5, mat:"WoodPlanks", colors:"#c4a47c", axis:"板", offset:[0,0,0], axisFix:null },
+  { id:"LadderLightBrown", cat:"構造", jp:"木製ハシゴ", w:3.4, h:0.68, d:20, sp:5, mat:"WoodPlanks", colors:"#ead7c6", axis:"Z長", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeI", cat:"構造", jp:"テトラキューブI 水色", w:1.75, h:7, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#56bebe", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeJ", cat:"構造", jp:"テトラキューブJ 青", w:3.5, h:5.25, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#1f4fa8", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeL", cat:"構造", jp:"テトラキューブL 橙", w:3.5, h:5.25, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#e8821e", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeO", cat:"構造", jp:"テトラキューブO 黄", w:3.5, h:3.5, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#e8c81e", axis:"板", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeS", cat:"構造", jp:"テトラキューブS 緑", w:5.25, h:3.5, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#9ac81e", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"TetracubeT", cat:"構造", jp:"テトラキューブT 紫", w:5.25, h:3.5, d:1.75, sp:5, mat:"SmoothPlastic", colors:"#7049a2", axis:"X長", offset:[0,-0.87,0], axisFix:null },
+  { id:"GlassBoxGray", cat:"構造", jp:"ガラスボックス 灰", w:9, h:8.25, d:9, sp:5, mat:"Glass", colors:"#1b2a35", axis:"立方", offset:[0,3.63,0], axisFix:null },
+  { id:"BoxCrateWood", cat:"構造", jp:"木箱", w:4, h:2.043, d:3, sp:5, mat:"WoodPlanks", colors:"#b5b19d", axis:"X横", offset:[0,0.9,0], axisFix:null },
+  { id:"HayBale", cat:"構造", jp:"干し草ブロック", w:4, h:2, d:2, sp:5, mat:"Grass", colors:"#e2c188", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"DiceBig", cat:"構造", jp:"大きなサイコロ", w:3.75, h:3.75, d:3.75, sp:5, mat:"SmoothPlastic", colors:"#f0f0f0", axis:"立方", offset:[0,0,0], axisFix:null },
+  { id:"RollerGrayPurple", cat:"構造", jp:"回転ローラー 紫", w:10.551, h:11.048, d:7.131, sp:10, mat:"Metal", colors:"#8a7a9a", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"AnvilGray", cat:"構造", jp:"金床", w:4.5, h:10.25, d:4, sp:5, mat:"Metal", colors:"#5b5d69", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"PlayhouseGingerbread", cat:"構造", jp:"お菓子の家 大型", w:22.266, h:16.077, d:15.32, sp:15, mat:"SmoothPlastic", colors:"#8a5a3a", axis:"X横", offset:[0,0,0], axisFix:null },
+  { id:"TractorRed", cat:"乗物", jp:"トラクター赤", w:9.425, h:8.06, d:6.236, sp:10, mat:"Metal", colors:"#a83531", axis:"X長", offset:[-0.59,1.72,0], axisFix:null },
+  { id:"TractorGreen", cat:"乗物", jp:"トラクター緑", w:9.425, h:8.06, d:6.236, sp:10, mat:"Metal", colors:"#4b974b", axis:"X長", offset:[-0.59,1.72,0], axisFix:null },
+  { id:"TractorOrange", cat:"乗物", jp:"トラクター橙", w:9.425, h:8.06, d:6.235, sp:10, mat:"Metal", colors:"#d87a20", axis:"X長", offset:[-0.59,1.72,0], axisFix:null },
+  { id:"SantaSleigh", cat:"乗物", jp:"サンタのソリ", w:10.257, h:4.393, d:5.25, sp:5, mat:"WoodPlanks", colors:"#a02020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FlyingToyHelicopter", cat:"乗物", jp:"ミニヘリコプター", w:3.69, h:2.125, d:2.915, sp:10, mat:"SmoothPlastic", colors:"#a8c840", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FlyingToyUfo", cat:"乗物", jp:"UFO", w:2.021, h:7.071, d:7.071, sp:10, mat:"Metal", colors:"#888888", axis:"X縦", offset:[0,0,0], axisFix:[0,0,90] },
+  { id:"PaperPlane", cat:"乗物", jp:"紙飛行機", w:3.478, h:4.328, d:5.926, sp:5, mat:"SmoothPlastic", colors:"#f5f5f5", axis:"Z長", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensChair", cat:"家具", jp:"キッズチェア", w:2.973, h:4.625, d:1.982, sp:5, mat:"SmoothPlastic", colors:"#e8c820", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensCouch", cat:"家具", jp:"キッズソファ", w:7.433, h:4.625, d:1.982, sp:5, mat:"SmoothPlastic", colors:"#2060c0", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensDesk", cat:"家具", jp:"キッズデスク", w:7.583, h:3.25, d:3.56, sp:5, mat:"SmoothPlastic", colors:"#1a1a40", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensShelf", cat:"家具", jp:"キッズ本棚", w:8.421, h:10, d:3.333, sp:5, mat:"SmoothPlastic", colors:"#e8c820", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensTable", cat:"家具", jp:"キッズテーブル", w:7.615, h:2.769, d:4.615, sp:5, mat:"SmoothPlastic", colors:"#c02020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ChildrensTableBench", cat:"家具", jp:"キッズベンチ 赤", w:5.92, h:2.125, d:2.58, sp:5, mat:"SmoothPlastic", colors:"#c02020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FutureAngularDesk", cat:"家具", jp:"近未来デスク", w:2.5, h:9.018, d:9.707, sp:10, mat:"Metal", colors:"#1a2040", axis:"X縦", offset:[0,0,0], axisFix:[0,0,90] },
+  { id:"BallMagicLight", cat:"電化", jp:"魔法の光球", w:3, h:3, d:3, sp:10, mat:"Neon", colors:"#c060d0", axis:"球", offset:[0,0,0], axisFix:null },
+  { id:"Boombox", cat:"電化", jp:"ラジカセ", w:5.251, h:3.184, d:2.691, sp:5, mat:"SmoothPlastic", colors:"#2050a0", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ClockAlarm", cat:"電化", jp:"目覚まし時計", w:1.5, h:0.75, d:1, sp:5, mat:"SmoothPlastic", colors:"#4a3020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ComputerLaptopOld", cat:"電化", jp:"ノートパソコン", w:3.25, h:2.061, d:2.586, sp:5, mat:"SmoothPlastic", colors:"#202020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FactoryLight", cat:"電化", jp:"工場ライト 暖色", w:1.5, h:0.937, d:0.937, sp:10, mat:"Neon", colors:"#ff8030", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"LightLampGray", cat:"電化", jp:"スタンドランプ 灰", w:2, h:5.876, d:2, sp:10, mat:"Metal", colors:"#a0a0a0", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"MidiMaker", cat:"電化", jp:"MIDIシーケンサー", w:4.5, h:3, d:4.875, sp:15, mat:"SmoothPlastic", colors:"#8a3020", axis:"Z長", offset:[0,0,0], axisFix:null },
+  { id:"TelevisionFlatscreen", cat:"電化", jp:"薄型テレビ", w:6.25, h:4.25, d:1.143, sp:5, mat:"SmoothPlastic", colors:"#111111", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"BucketPaint", cat:"小物", jp:"ペンキのバケツ", w:2.437, h:3.131, d:2.239, sp:5, mat:"Metal", colors:"#888888", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"BellBig", cat:"小物", jp:"大きな鐘", w:1.27, h:5.053, d:2.788, sp:5, mat:"Metal", colors:"#50503a", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"BellSmall", cat:"小物", jp:"小さなベル", w:0.781, h:1.638, d:0.643, sp:5, mat:"Metal", colors:"#d8c860", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"BookManyPages", cat:"小物", jp:"分厚い本", w:2, h:1.375, d:2.25, sp:5, mat:"SmoothPlastic", colors:"#1a2040", axis:"Z長", offset:[0,0,0], axisFix:null },
+  { id:"BookNormal", cat:"小物", jp:"本", w:2, h:1.376, d:0.75, sp:5, mat:"SmoothPlastic", colors:"#802020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"CupMugBrown", cat:"小物", jp:"マグカップ", w:1.488, h:1, d:1.25, sp:5, mat:"SmoothPlastic", colors:"#c09090", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FanPaper", cat:"小物", jp:"扇子", w:0.39, h:5.75, d:5.5, sp:5, mat:"SmoothPlastic", colors:"#f0ede0", axis:"X薄", offset:[0,0,0], axisFix:null },
+  { id:"PetTurkeyLeg", cat:"小物", jp:"ターキーレッグ", w:1.573, h:3.122, d:1.573, sp:15, mat:"SmoothPlastic", colors:"#c07030", axis:"Y縦", offset:[0,0,0], axisFix:null },
+  { id:"FireExtinguisher", cat:"小物", jp:"消火器", w:2.581, h:0.972, d:0.979, sp:10, mat:"Metal", colors:"#c02020", axis:"X長", offset:[0,0,0], axisFix:[0,0,90] },
+  { id:"BombMissile", cat:"小物", jp:"ミサイル爆弾", w:6, h:1.875, d:1.875, sp:10, mat:"Metal", colors:"#802020", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"FireworkMissile", cat:"小物", jp:"花火ロケット", w:3.001, h:1.414, d:1.415, sp:10, mat:"SmoothPlastic", colors:"#60c0e0", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ToolCleaver", cat:"小物", jp:"肉切り包丁", w:2, h:1.375, d:0.126, sp:5, mat:"Metal", colors:"#958988", axis:"X長", offset:[0,0,0], axisFix:null },
+  { id:"ToolDiggingForkRusty", cat:"小物", jp:"錆びた熊手", w:0.959, h:3.352, d:1.031, sp:5, mat:"Metal", colors:"#a05a20", axis:"Y長", offset:[0,0,0], axisFix:null },
+  { id:"ToolPickaxe", cat:"小物", jp:"ツルハシ", w:0.75, h:2.483, d:2.482, sp:5, mat:"Metal", colors:"#3a3a40", axis:"Y縦", offset:[0,0,0], axisFix:null },
 ];
-const selectedToys = new Set(["PalletLightBrown","LadderLightBrown"]);
 
-/* 寸法取得ヘルパ */
-function toySize(type){
-  const t = TOY_CATALOG.find(x => x.id === type);
-  if (t) return [t.w, t.h, t.d];
-  return [2, 2, 2]; // カタログ外は仮
-}
+function toyDef(type){ return TOY_CATALOG.find(x => x.id === type); }
+function toySize(type){ const t = toyDef(type); return t ? [t.w, t.h, t.d] : [2,2,2]; }
 function toyColor(type){
-  const t = TOY_CATALOG.find(x => x.id === type);
-  if (t && t.colors) {
-    const c = t.colors.split('/')[0];
-    return parseInt(c.replace('#',''), 16);
-  }
+  const t = toyDef(type);
+  if (t && t.colors) return parseInt(t.colors.split('/')[0].replace('#',''), 16);
   return 0x888888;
 }
+function toyOffset(type){ const t = toyDef(type); return t && t.offset ? t.offset : [0,0,0]; }
+function toyAxisFix(type){ const t = toyDef(type); return t && t.axisFix ? t.axisFix : null; }
 
-/* ================= スキーマ展開（bones/parts/repeat/mirror） ================= */
-/* 戻り値: { name, parts:[{id,type,bone,pos,rot,size}], bones:[...], anims:[...], combo:[...], duration } */
+const selectedToys = new Set(["PalletLightBrown","LadderLightBrown"]);
+
+/* ================= 検証 ================= */
+function validateExpanded(exp){
+  const warns = [];
+  const n = exp.parts.length;
+  if (n < 70) warns.push(`⚠ 展開後パーツ数 ${n}個（70〜90厳守／少なすぎ）`);
+  if (n > 90) warns.push(`⚠ 展開後パーツ数 ${n}個（70〜90厳守／多すぎ）`);
+
+  const tilted = exp.parts.filter(p =>
+    !p._axisFixed && (Math.abs(p.rot[0]) > 0.001 || Math.abs(p.rot[1]) > 0.001 || Math.abs(p.rot[2]) > 0.001)
+  );
+  if (tilted.length) warns.push(`⚠ 傾きゼロ違反: ${tilted.length}個（例: ${tilted[0].id}）`);
+
+  const cmv = exp.parts.filter(p => p._centerMirrorViolation);
+  if (cmv.length) warns.push(`⚠ X=0中央にmirror: ${cmv.length}個（禁止）`);
+
+  const underground = exp.parts.filter(p => p.pos[1] < 0.35);
+  if (underground.length) warns.push(`⚠ 接地Y<0.35: ${underground.length}個`);
+
+  const unknownType = exp.parts.filter(p => !toyDef(p.type));
+  if (unknownType.length) warns.push(`⚠ カタログ外type: ${unknownType.length}個（例: ${unknownType[0].type}）`);
+
+  return warns;
+}
+
+/* ================= スキーマ展開 ================= */
 function expandSchema(data){
   const partsOut = [];
   const bones = Array.isArray(data.bones) ? data.bones : [];
@@ -143,93 +216,92 @@ function expandSchema(data){
     boneMap[b.id] = b;
     if (b.mirror) {
       const rid = b.id.endsWith('_L') ? b.id.slice(0,-2)+'_R' : b.id+'_R';
-      boneMap[rid] = { ...b, id:rid, mirror:false, parent: b.parent ? (b.parent.endsWith('_L') ? b.parent.slice(0,-2)+'_R' : b.parent+'_R') : null, pos:[-(b.pos?.[0]||0), b.pos?.[1]||0, b.pos?.[2]||0], rot:[b.rot?.[0]||0, -(b.rot?.[1]||0), -(b.rot?.[2]||0)] };
+      const rpos = b.pos || [0,0,0];
+      boneMap[rid] = {
+        ...b, id:rid, mirror:false,
+        parent: b.parent ? (b.parent.endsWith('_L') ? b.parent.slice(0,-2)+'_R' : b.parent+'_R') : null,
+        pos:[ -rpos[0], rpos[1], rpos[2] ],
+        rot:[ b.rot?.[0]||0, -(b.rot?.[1]||0), -(b.rot?.[2]||0) ],
+        _mirrored: Math.abs(rpos[0]) >= 0.001
+      };
     }
   });
 
-  function pushPart(p, suffix){
+  function pushPart(p, suffix, mirrored, axisFixed){
     const id = (p.id || (p.type + '_' + partsOut.length)) + (suffix || '');
-    const size = toySize(p.type);
     partsOut.push({
-      id,
-      type: p.type,
-      bone: p.bone || 'body',
-      pos: [...(p.pos || [0,0,0])],
-      rot: [...(p.rot || [0,0,0])],
-      size,
+      id, type:p.type, bone:p.bone || 'body',
+      pos:[...(p.pos||[0,0,0])], rot:[...(p.rot||[0,0,0])],
+      size: toySize(p.type), offset: toyOffset(p.type),
+      _mirrored:!!mirrored, _axisFixed:!!axisFixed,
     });
   }
 
   const parts = Array.isArray(data.parts) ? data.parts : [];
   parts.forEach(p => {
-    const basePos = [...(p.pos || [0,0,0])];
-    const baseRot = [...(p.rot || [0,0,0])];
+    const basePos = [...(p.pos||[0,0,0])];
+    let baseRot = [...(p.rot||[0,0,0])];
+    const fix = toyAxisFix(p.type);
+    let usedFix = false;
+    if (fix && baseRot.every(v => Math.abs(v) < 0.001)) { baseRot = [...fix]; usedFix = true; }
 
-    // repeat展開（posStep / rotStep or radial）
-    let instances = [{ pos: basePos, rot: baseRot, tag:'' }];
+    let instances = [{ pos:basePos, rot:baseRot, tag:'' }];
     if (p.repeat) {
-      const r = p.repeat;
-      const arr = [];
+      const r = p.repeat; const arr = [];
       if (r.radialCenter) {
         const axis = r.radialAxis || 'y';
-        const step = r.angleStep || 45;
+        const stepRad = ((r.angleStep||45)) * Math.PI/180;
+        const cx=r.radialCenter[0], cy=r.radialCenter[1], cz=r.radialCenter[2];
+        const dx=basePos[0]-cx, dy=basePos[1]-cy, dz=basePos[2]-cz;
         for (let i=0;i<(r.count||1);i++){
-          const ang = step * i * Math.PI/180;
-          const cx = r.radialCenter[0], cy = r.radialCenter[1], cz = r.radialCenter[2];
-          const dx = basePos[0]-cx, dy = basePos[1]-cy, dz = basePos[2]-cz;
-          let nx=dx, ny=dy, nz=dz;
-          if (axis==='y'){ nx = dx*Math.cos(ang) - dz*Math.sin(ang); nz = dx*Math.sin(ang) + dz*Math.cos(ang); }
-          else if (axis==='x'){ ny = dy*Math.cos(ang) - dz*Math.sin(ang); nz = dy*Math.sin(ang) + dz*Math.cos(ang); }
-          else { nx = dx*Math.cos(ang) - dy*Math.sin(ang); ny = dx*Math.sin(ang) + dy*Math.cos(ang); }
-          arr.push({ pos:[cx+nx,cy+ny,cz+nz], rot:[baseRot[0], baseRot[1]+ang*180/Math.PI, baseRot[2]], tag:'_'+i });
+          const ang=stepRad*i; let nx=dx,ny=dy,nz=dz,yawAdd=0,pitchAdd=0,rollAdd=0;
+          if (axis==='y'){ nx=dx*Math.cos(ang)-dz*Math.sin(ang); nz=dx*Math.sin(ang)+dz*Math.cos(ang); yawAdd=ang*180/Math.PI; }
+          else if (axis==='x'){ ny=dy*Math.cos(ang)-dz*Math.sin(ang); nz=dy*Math.sin(ang)+dz*Math.cos(ang); rollAdd=ang*180/Math.PI; }
+          else { nx=dx*Math.cos(ang)-dy*Math.sin(ang); ny=dx*Math.sin(ang)+dy*Math.cos(ang); pitchAdd=ang*180/Math.PI; }
+          arr.push({ pos:[cx+nx,cy+ny,cz+nz], rot:[baseRot[0]+pitchAdd,baseRot[1]+yawAdd,baseRot[2]+rollAdd], tag:'_'+i });
         }
       } else {
-        const ps = r.posStep || [0,0,0];
-        const rs = r.rotStep || [0,0,0];
+        const ps=r.posStep||[0,0,0], rs=r.rotStep||[0,0,0];
         for (let i=0;i<(r.count||1);i++){
-          arr.push({
-            pos:[basePos[0]+ps[0]*i, basePos[1]+ps[1]*i, basePos[2]+ps[2]*i],
-            rot:[baseRot[0]+rs[0]*i, baseRot[1]+rs[1]*i, baseRot[2]+rs[2]*i],
-            tag:'_'+i
-          });
+          arr.push({ pos:[basePos[0]+ps[0]*i,basePos[1]+ps[1]*i,basePos[2]+ps[2]*i],
+                     rot:[baseRot[0]+rs[0]*i,baseRot[1]+rs[1]*i,baseRot[2]+rs[2]*i], tag:'_'+i });
         }
       }
       instances = arr;
     }
-
     instances.forEach(inst => {
       if (p.mirror) {
-        pushPart({ ...p, pos:inst.pos, rot:inst.rot }, inst.tag + '_L');
-        pushPart({ ...p, pos:[-inst.pos[0], inst.pos[1], inst.pos[2]], rot:[inst.rot[0], -inst.rot[1], -inst.rot[2]] }, inst.tag + '_R');
+        const isCenter = Math.abs(inst.pos[0]) < 0.001;
+        pushPart({...p, pos:inst.pos, rot:inst.rot}, inst.tag+'_L', false, usedFix);
+        pushPart({...p, pos:[-inst.pos[0], inst.pos[1], inst.pos[2]], rot:[inst.rot[0], -inst.rot[1], -inst.rot[2]]}, inst.tag+'_R', true, usedFix);
+        if (isCenter) {
+          partsOut[partsOut.length-1]._centerMirrorViolation = true;
+          partsOut[partsOut.length-2]._centerMirrorViolation = true;
+        }
       } else {
-        pushPart({ ...p, pos:inst.pos, rot:inst.rot }, inst.tag);
+        pushPart({...p, pos:inst.pos, rot:inst.rot}, inst.tag, false, usedFix);
       }
     });
   });
 
-  // anim収集（bonesのanimを展開）
   const anims = [];
   Object.values(boneMap).forEach(b => {
-    if (Array.isArray(b.anim)) b.anim.forEach(a => anims.push({ ...a, bone:b.id }));
-    else if (b.anim) anims.push({ ...b.anim, bone:b.id });
+    if (Array.isArray(b.anim)) b.anim.forEach(a => anims.push({...a, bone:b.id}));
+    else if (b.anim) anims.push({...b.anim, bone:b.id});
   });
 
-  // 時間幅
   const ikList = Array.isArray(data.ik) ? data.ik : [];
-  const maxSpeed = Math.max(1, ...anims.map(a => a.speed||1));
-  let duration = Math.max(1, ...anims.map(a => {
-    const amp = a.amp || 90;
-    return (amp/30) * (1/(a.speed||1)) * 2; // ざっくり周期
-  }));
+  let duration = Math.max(1, ...anims.map(a => ((a.amp||90)/30)*(1/(a.speed||1))*2));
   if (ikList.length) duration = Math.max(duration, 1.5);
 
   return {
-    name: data.name || data.title || 'untitled',
+    name: data.title || data.name || 'untitled',
     parts: partsOut,
     bones: Object.values(boneMap),
-    anims,
-    ik: ikList,
+    anims, ik: ikList,
     combo: Array.isArray(data.combo) ? data.combo : [],
+    movement: data.movement || null,
+    mode: data.mode || 'static',
     duration: isFinite(duration) && duration>0.1 ? duration : 2.0,
   };
 }
@@ -237,8 +309,8 @@ function expandSchema(data){
 /* ================= 3Dビューア ================= */
 const V = (() => {
   const container = $('viewport');
-  let renderer, scene, camera, group, meshes = {}, baseTf = {}, boneGroups = {}, anims = [], duration = 2, currentT = 0;
-  let ready = false;
+  let renderer, scene, camera, group, meshes = {}, baseTf = {}, boneObj = {}, boneMapBase = {};
+  let anims = [], ikList = [], duration = 2, currentT = 0, ready = false;
 
   function init(){
     if (typeof THREE === 'undefined') {
@@ -255,12 +327,10 @@ const V = (() => {
       scene.background = new THREE.Color(0x0a0a0a);
       camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
       camera.position.set(20, 20, 30);
-
       scene.add(new THREE.GridHelper(120, 60, 0x333333, 0x222222));
       scene.add(new THREE.AmbientLight(0xffffff, 0.65));
       const dir = new THREE.DirectionalLight(0xffffff, 1.0);
       dir.position.set(30, 60, 30); scene.add(dir);
-
       group = new THREE.Group(); scene.add(group);
 
       let drag=false, px=0, py=0, yaw=0.7, pitch=0.6, dist=70;
@@ -276,7 +346,7 @@ const V = (() => {
       window.addEventListener('pointerup', () => { drag=false; });
       window.addEventListener('pointermove', e => {
         if(!drag) return;
-        yaw   -= (e.clientX - px) * 0.01;
+        yaw -= (e.clientX - px) * 0.01;
         pitch += (e.clientY - py) * 0.01;
         pitch = Math.max(-1.4, Math.min(1.4, pitch));
         px = e.clientX; py = e.clientY;
@@ -318,100 +388,139 @@ const V = (() => {
       m.material && m.material.dispose();
       m.parent && m.parent.remove(m);
     }
-    meshes = {}; baseTf = {}; boneGroups = {};
+    meshes = {}; baseTf = {}; boneObj = {};
   }
 
   function build(expanded){
     if (!ready) return;
     clearAll();
     anims = expanded.anims || [];
+    ikList = expanded.ik || [];
     duration = expanded.duration || 2;
+    boneMapBase = {};
+    expanded.bones.forEach(b => {
+      boneMapBase[b.id] = {
+        x: THREE.MathUtils.degToRad(b.rot?.[0]||0),
+        y: THREE.MathUtils.degToRad(b.rot?.[1]||0),
+        z: THREE.MathUtils.degToRad(b.rot?.[2]||0),
+      };
+    });
 
-    // パーツを直接meshとして追加（bone階層は簡易）
+    const boneMap = {};
+    expanded.bones.forEach(b => { boneMap[b.id] = b; });
+
+    function getBoneObj(boneId){
+      if (boneObj[boneId]) return boneObj[boneId];
+      const b = boneMap[boneId];
+      if (!b) {
+        const g = new THREE.Group(); group.add(g); boneObj[boneId] = g; return g;
+      }
+      const g = new THREE.Group();
+      g.position.set(b.pos?.[0]||0, b.pos?.[1]||0, b.pos?.[2]||0);
+      g.rotation.set(
+        THREE.MathUtils.degToRad(b.rot?.[0]||0),
+        THREE.MathUtils.degToRad(b.rot?.[1]||0),
+        THREE.MathUtils.degToRad(b.rot?.[2]||0)
+      );
+      if (b.parent && boneObj[b.parent]) boneObj[b.parent].add(g);
+      else if (b.parent && boneMap[b.parent]) getBoneObj(b.parent).add(g);
+      else group.add(g);
+      boneObj[boneId] = g;
+      return g;
+    }
+
+    expanded.bones.forEach(b => getBoneObj(b.id));
+
     expanded.parts.forEach(p => {
       const sz = p.size || [2,2,2];
       const geo = new THREE.BoxGeometry(sz[0], sz[1], sz[2]);
       const mat = new THREE.MeshStandardMaterial({ color: toyColor(p.type), flatShading:true });
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
+
+      const off = p.offset || [0,0,0];
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        THREE.MathUtils.degToRad(p.rot[0]),
+        THREE.MathUtils.degToRad(p.rot[1]),
+        THREE.MathUtils.degToRad(p.rot[2]),
+        'YXZ'
+      ));
+      const offVec = new THREE.Vector3(off[0], off[1], off[2]).applyQuaternion(q);
+      mesh.position.set(p.pos[0]+offVec.x, p.pos[1]+offVec.y, p.pos[2]+offVec.z);
       mesh.rotation.set(
         THREE.MathUtils.degToRad(p.rot[0]),
         THREE.MathUtils.degToRad(p.rot[1]),
-        THREE.MathUtils.degToRad(p.rot[2])
+        THREE.MathUtils.degToRad(p.rot[2]),
+        'YXZ'
       );
-      group.add(mesh);
+      getBoneObj(p.bone).add(mesh);
       meshes[p.id] = mesh;
       baseTf[p.id] = { pos:mesh.position.clone(), rot:mesh.rotation.clone(), bone:p.bone };
     });
 
-    // スライダー幅
     const s = $('timeslider');
-    s.max = duration;
-    s.step = 0.01;
-    s.value = 0;
-    currentT = 0;
-    applyTime(0);
+    s.max = duration; s.step = 0.01; s.value = 0;
+    currentT = 0; applyTime(0);
 
-    // 情報表示
     const counts = {};
     expanded.parts.forEach(p => { counts[p.type] = (counts[p.type]||0)+1; });
+    const topTypes = Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,6)
+      .map(([k,v])=>`${k}×${v}`).join(' / ');
     $('info').textContent =
-      `展開後パーツ: ${expanded.parts.length}個 / ボーン: ${expanded.bones.length} / anim: ${anims.length} / 長さ: ${duration.toFixed(2)}s`;
+      `展開後パーツ: ${expanded.parts.length}個 / ボーン: ${expanded.bones.length} / anim: ${anims.length} / ik: ${ikList.length} / mode: ${expanded.mode} / 長さ: ${duration.toFixed(2)}s\n内訳: ${topTypes}`;
+  }
+
+  function applyIK(t){
+    ikList.forEach(ik => {
+      if (!ik.footBone) return;
+      const footObj = boneObj[ik.footBone];
+      if (!footObj) return;
+      const target = ik.target || [0,0,0];
+      const phase = ik.phase || 0;
+      const speed = ik.speed || 1;
+      const stride = ik.stride || 2;
+      const stepH = ik.stepHeight || 1.5;
+      const cycle = (t * speed + phase) % 1;
+      const s = Math.sin(cycle * Math.PI * 2);
+      const offY = Math.max(0, Math.sin(cycle * Math.PI * 2)) * stepH;
+      const offZ = s * stride;
+      footObj.position.x = target[0];
+      footObj.position.y = target[1] + offY;
+      footObj.position.z = target[2] + offZ;
+    });
   }
 
   function applyTime(t){
     currentT = t;
     $('timelabel').textContent = 'time: ' + t.toFixed(2) + 's';
-    // 基準姿勢に戻す
     for (const id in meshes) {
       meshes[id].position.copy(baseTf[id].pos);
       meshes[id].rotation.copy(baseTf[id].rot);
     }
-    // anim適用（bone単位で回転）
     anims.forEach(a => {
       if (!a.bone) return;
-      const meshIds = Object.keys(meshes).filter(id => baseTf[id].bone === a.bone);
-      if (!meshIds.length) return;
-
+      const bObj = boneObj[a.bone];
+      if (!bObj) return;
       const speed = a.speed || 1;
       const amp = a.amp || 30;
       let val = 0;
-      if (a.type === 'spin') {
-        val = (t * speed * 360) % 360;
-      } else if (a.type === 'swing' || a.type === 'slide') {
-        val = Math.sin(t * speed * Math.PI * 2) * amp;
-      } else if (a.type === 'breathe') {
-        val = Math.sin(t * speed * Math.PI) * (amp*0.3);
-      } else {
-        val = Math.sin(t * speed * Math.PI * 2) * amp * 0.5;
-      }
+      if (a.type === 'spin') val = (t*speed*360)%360;
+      else if (a.type === 'swing' || a.type === 'slide') val = Math.sin(t*speed*Math.PI*2)*amp;
+      else if (a.type === 'breathe') val = Math.sin(t*speed*Math.PI)*(amp*0.3);
+      else if (a.type === 'wave') val = Math.sin(t*speed*Math.PI*2)*amp;
+      else if (a.type === 'figure8') val = Math.sin(t*speed*Math.PI*4)*amp;
+      else if (a.type === 'orbit') val = (t*speed*360)%360;
+      else val = Math.sin(t*speed*Math.PI*2)*amp*0.5;
       const axis = a.axis || 'x';
-      meshIds.forEach(id => {
-        const m = meshes[id];
-        const base = baseTf[id];
-        if (a.type === 'spin' && axis === 'x') {
-          m.rotation.x = base.rot.x + THREE.MathUtils.degToRad(val);
-        } else if (a.type === 'spin' && axis === 'y') {
-          m.rotation.y = base.rot.y + THREE.MathUtils.degToRad(val);
-        } else if (a.type === 'spin' && axis === 'z') {
-          m.rotation.z = base.rot.z + THREE.MathUtils.degToRad(val);
-        } else {
-          // swing系は選択軸へ
-          if (axis === 'x') m.rotation.x = base.rot.x + THREE.MathUtils.degToRad(val);
-          else if (axis === 'y') m.rotation.y = base.rot.y + THREE.MathUtils.degToRad(val);
-          else m.rotation.z = base.rot.z + THREE.MathUtils.degToRad(val);
-        }
-      });
+      const baseRot = boneMapBase[a.bone] || { x:0, y:0, z:0 };
+      if (axis === 'x') bObj.rotation.x = baseRot.x + THREE.MathUtils.degToRad(val);
+      else if (axis === 'y') bObj.rotation.y = baseRot.y + THREE.MathUtils.degToRad(val);
+      else bObj.rotation.z = baseRot.z + THREE.MathUtils.degToRad(val);
     });
+    applyIK(t);
   }
 
   init();
-
-  return {
-    build,
-    applyTime,
-    get duration(){ return duration; },
-  };
+  return { build, applyTime, get duration(){ return duration; } };
 })();
 
 /* ================= タブ ================= */
@@ -431,25 +540,30 @@ function loadJson(data){
   const ex = expandSchema(data);
   state.expanded = ex;
   state.name = ex.name;
+  const warns = validateExpanded(ex);
+  state.warnings = warns;
+
   $('modname').value = ex.name;
   V.build(ex);
   generateLuau(ex);
+
+  $('warn').textContent = warns.length ? warns.join('\n') : '✓ 制約チェック合格（70〜90個 / 傾きゼロ / mirror / 接地 / カタログ）';
 }
 
 $('btn-json-load').onclick = () => {
   try {
     loadJson(JSON.parse($('json-in').value));
-    $('status2').textContent = '✓ 読み込み→3D反映（展開後 ' + state.expanded.parts.length + '個）';
+    const w = state.warnings.length ? `／警告 ${state.warnings.length}件` : '';
+    $('status2').textContent = '✓ 読み込み→3D反映（展開後 ' + state.expanded.parts.length + '個' + w + '）';
   } catch(e){
     $('status2').textContent = '✗ ' + e.message;
     console.error(e);
   }
 };
 
-/* スライダー */
 $('timeslider').oninput = e => V.applyTime(parseFloat(e.target.value));
 
-/* ================= Luau生成（UI全部入り・収集管理） ================= */
+/* ================= Luau生成 ================= */
 function generateLuau(exp){
   const ex = exp || state.expanded;
   if (!ex) {
@@ -457,9 +571,27 @@ function generateLuau(exp){
     return;
   }
 
-  // 必要数：id単位とtype単位の両方を出力
-  const needById = {};
-  const needByType = {};
+  // パーツ数チェック（70〜90必須）
+  const n = ex.parts.length;
+  if (n < 70 || n > 90) {
+    $('luau-out').value =
+      `-- ❌ 展開後パーツ数 ${n}個（70〜90厳守のため生成不可）\n` +
+      `-- JSONを修正して再読み込みしてください。\n` +
+      `-- 必要ならrepeat/mirrorで調整します。`;
+    $('status3').textContent = `✗ パーツ数 ${n}個（70〜90外）→ 生成ブロック`;
+    return;
+  }
+
+  if (state.luauMode === 'collect') {
+    generateCollectLuau(ex);
+  } else {
+    generateFullRigLuau(ex);
+  }
+}
+
+/* ===== 収集UIのみ（軽量・API厳守） ===== */
+function generateCollectLuau(ex){
+  const needById = {}, needByType = {};
   ex.parts.forEach(p => {
     needById[p.id] = (needById[p.id] || 0) + 1;
     needByType[p.type] = (needByType[p.type] || 0) + 1;
@@ -467,39 +599,34 @@ function generateLuau(exp){
   const needIdLua = Object.entries(needById).map(([k,v]) => `  [${JSON.stringify(k)}] = ${v},`).join('\n');
   const needTypeLua = Object.entries(needByType).map(([k,v]) => `  [${JSON.stringify(k)}] = ${v},`).join('\n');
 
-  const parts = ex.parts.map(p =>
-    `{ id=${JSON.stringify(p.id)}, type=${JSON.stringify(p.type)}, bone=${JSON.stringify(p.bone)}, size={${p.size.join(',')}}, pos={${p.pos.join(',')}}, rot={${p.rot.join(',')}} }`
-  ).join(',\n  ');
+  const warns = state.warnings || [];
+  const warnComment = warns.length
+    ? '\n-- ===== 制約警告（未確認扱い・注意事項5〜10） =====\n' + warns.map(w => '-- ' + w).join('\n') + '\n'
+    : '';
 
-  $('luau-out').value = `-- FTAP といMOD バンドル: ${ex.name}
--- 収集管理UI 全部入り
+  $('luau-out').value = `-- FTAP といMOD 収集バンドル: ${ex.name}
+-- モード: 収集UIのみ（軽量・API厳守）
+-- 使用API: getgenv / setclipboard / identifyexecutor のみ
+-- ※ PlayerGui構築のための Players.LocalPlayer 参照は必須のため例外
+-- パーツ数: ${ex.parts.length}個（70〜90内）
+-- ボーン数: ${ex.bones.length} / anim: ${ex.anims.length} / ik: ${ex.ik.length}
+${warnComment}
 local genv = getgenv()
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
 local MOD_NAME = ${JSON.stringify(ex.name)}
 
-local rawParts = {
-  ${parts}
-}
-
--- 必要数（id単位）
 local NEED_ID = {
 ${needIdLua}
 }
--- 必要数（type単位）
 local NEED_TYPE = {
 ${needTypeLua}
 }
 
--- ===== 永続データ（再実行しても続きから） =====
 genv.__TOY_MOD = genv.__TOY_MOD or {}
-genv.__TOY_MOD.owned = genv.__TOY_MOD.owned or {}       -- [id] = 所持数
+genv.__TOY_MOD.owned = genv.__TOY_MOD.owned or {}
 genv.__TOY_MOD.completed = genv.__TOY_MOD.completed or false
-genv.__TOY_MOD.parts = {}
-for _, p in ipairs(rawParts) do
-  genv.__TOY_MOD.parts[p.id] = p
-end
 
 local function countNeedId()
   local t = 0
@@ -509,9 +636,7 @@ end
 local function countOwnedId()
   local t = 0
   for id, n in pairs(genv.__TOY_MOD.owned) do
-    if NEED_ID[id] then
-      t = t + math.min(n, NEED_ID[id])
-    end
+    if NEED_ID[id] then t = t + math.min(n, NEED_ID[id]) end
   end
   return t
 end
@@ -525,15 +650,12 @@ local function missingList()
   local list = {}
   for id, n in pairs(NEED_ID) do
     local have = genv.__TOY_MOD.owned[id] or 0
-    if have < n then
-      table.insert(list, { id = id, have = have, need = n })
-    end
+    if have < n then table.insert(list, { id = id, have = have, need = n }) end
   end
   table.sort(list, function(a,b) return a.id < b.id end)
   return list
 end
 
--- ===== UI =====
 local function makeUI()
   local pg = player:WaitForChild("PlayerGui")
   local old = pg:FindFirstChild("ToyModUI")
@@ -547,7 +669,7 @@ local function makeUI()
 
   local frame = Instance.new("Frame")
   frame.Name = "Main"
-  frame.Size = UDim2.new(0, 340, 0, 480)
+  frame.Size = UDim2.new(0, 340, 0, 520)
   frame.Position = UDim2.new(0, 16, 0, 70)
   frame.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
   frame.BorderSizePixel = 0
@@ -575,7 +697,6 @@ local function makeUI()
   closeBtn.Parent = frame
   closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
 
-  -- 進捗バー
   local barBg = Instance.new("Frame")
   barBg.Size = UDim2.new(1, -16, 0, 14)
   barBg.Position = UDim2.new(0, 8, 0, 44)
@@ -599,9 +720,8 @@ local function makeUI()
   totalLabel.TextSize = 13
   totalLabel.Parent = frame
 
-  -- スクロールリスト
   local scroll = Instance.new("ScrollingFrame")
-  scroll.Size = UDim2.new(1, -16, 1, -190)
+  scroll.Size = UDim2.new(1, -16, 1, -230)
   scroll.Position = UDim2.new(0, 8, 0, 88)
   scroll.BackgroundTransparency = 1
   scroll.BorderSizePixel = 0
@@ -614,22 +734,20 @@ local function makeUI()
   listLayout.SortOrder = Enum.SortOrder.Name
   listLayout.Parent = scroll
 
-  -- 不足だけ表示トグル
   local filterBtn = Instance.new("TextButton")
   filterBtn.Size = UDim2.new(0.5, -8, 0, 30)
-  filterBtn.Position = UDim2.new(0, 8, 1, -76)
+  filterBtn.Position = UDim2.new(0, 8, 1, -116)
   filterBtn.BackgroundColor3 = Color3.fromRGB(70, 70, 140)
   filterBtn.BorderSizePixel = 0
-  filterBtn.Text = "不足のみ表示: OFF"
+  filterBtn.Text = "不足のみ: OFF"
   filterBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
   filterBtn.Font = Enum.Font.GothamBold
   filterBtn.TextSize = 12
   filterBtn.Parent = frame
 
-  -- 追加ボタン
   local addBtn = Instance.new("TextButton")
   addBtn.Size = UDim2.new(0.5, -8, 0, 30)
-  addBtn.Position = UDim2.new(0.5, 0, 1, -76)
+  addBtn.Position = UDim2.new(0.5, 0, 1, -116)
   addBtn.BackgroundColor3 = Color3.fromRGB(60, 180, 90)
   addBtn.BorderSizePixel = 0
   addBtn.Text = "＋ 拾った"
@@ -638,10 +756,20 @@ local function makeUI()
   addBtn.TextSize = 12
   addBtn.Parent = frame
 
-  -- リセットボタン
+  local typeToggle = Instance.new("TextButton")
+  typeToggle.Size = UDim2.new(1, -16, 0, 26)
+  typeToggle.Position = UDim2.new(0, 8, 1, -82)
+  typeToggle.BackgroundColor3 = Color3.fromRGB(60, 80, 110)
+  typeToggle.BorderSizePixel = 0
+  typeToggle.Text = "表示: ID単位（タップでTYPE単位に切替）"
+  typeToggle.TextColor3 = Color3.fromRGB(220, 220, 255)
+  typeToggle.Font = Enum.Font.Gotham
+  typeToggle.TextSize = 11
+  typeToggle.Parent = frame
+
   local resetBtn = Instance.new("TextButton")
   resetBtn.Size = UDim2.new(1, -16, 0, 28)
-  resetBtn.Position = UDim2.new(0, 8, 1, -40)
+  resetBtn.Position = UDim2.new(0, 8, 1, -46)
   resetBtn.BackgroundColor3 = Color3.fromRGB(120, 60, 60)
   resetBtn.BorderSizePixel = 0
   resetBtn.Text = "リセット"
@@ -651,20 +779,33 @@ local function makeUI()
   resetBtn.Parent = frame
 
   local showMissingOnly = false
+  local byType = false
 
   local function refresh()
     for _, c in ipairs(scroll:GetChildren()) do
       if c:IsA("Frame") then c:Destroy() end
     end
-
     local list = {}
-    for id, n in pairs(NEED_ID) do
-      local have = genv.__TOY_MOD.owned[id] or 0
-      if not showMissingOnly or have < n then
-        table.insert(list, { id = id, have = have, need = n })
+    if byType then
+      for tp, n in pairs(NEED_TYPE) do
+        local have = 0
+        for id, cnt in pairs(NEED_ID) do
+          local haveId = genv.__TOY_MOD.owned[id] or 0
+          have = have + math.min(haveId, cnt)
+        end
+        if not showMissingOnly or have < n then
+          table.insert(list, { key = "TYPE:"..tp, have = have, need = n })
+        end
+      end
+    else
+      for id, n in pairs(NEED_ID) do
+        local have = genv.__TOY_MOD.owned[id] or 0
+        if not showMissingOnly or have < n then
+          table.insert(list, { key = id, have = have, need = n })
+        end
       end
     end
-    table.sort(list, function(a,b) return a.id < b.id end)
+    table.sort(list, function(a,b) return a.key < b.key end)
 
     local y = 0
     for _, item in ipairs(list) do
@@ -680,7 +821,7 @@ local function makeUI()
       lbl.Size = UDim2.new(1, -8, 1, 0)
       lbl.Position = UDim2.new(0, 6, 0, 0)
       lbl.BackgroundTransparency = 1
-      lbl.Text = string.format("%s  %d/%d %s", item.id, item.have, item.need, done and "✓" or "")
+      lbl.Text = string.format("%s  %d/%d %s", item.key, item.have, item.need, done and "✓" or "")
       lbl.TextColor3 = done and Color3.fromRGB(140, 255, 160) or Color3.fromRGB(255, 180, 180)
       lbl.TextXAlignment = Enum.TextXAlignment.Left
       lbl.Font = Enum.Font.Code
@@ -696,7 +837,6 @@ local function makeUI()
     totalLabel.Text = string.format("所持 %d / 必要 %d (%.0f%%)", owned, need, need > 0 and (owned/need*100) or 0)
     barFill.Size = UDim2.new(need > 0 and math.clamp(owned/need, 0, 1) or 0, 0, 1, 0)
 
-    -- 完成通知
     if not genv.__TOY_MOD.completed and isComplete() then
       genv.__TOY_MOD.completed = true
       local doneGui = Instance.new("ScreenGui")
@@ -723,7 +863,6 @@ local function makeUI()
     end
   end
 
-  -- 不足巡回追加
   addBtn.MouseButton1Click:Connect(function()
     local miss = missingList()
     if #miss == 0 then return end
@@ -737,7 +876,13 @@ local function makeUI()
 
   filterBtn.MouseButton1Click:Connect(function()
     showMissingOnly = not showMissingOnly
-    filterBtn.Text = "不足のみ表示: " .. (showMissingOnly and "ON" or "OFF")
+    filterBtn.Text = "不足のみ: " .. (showMissingOnly and "ON" or "OFF")
+    refresh()
+  end)
+
+  typeToggle.MouseButton1Click:Connect(function()
+    byType = not byType
+    typeToggle.Text = byType and "表示: TYPE単位（タップでID単位に切替）" or "表示: ID単位（タップでTYPE単位に切替）"
     refresh()
   end)
 
@@ -754,7 +899,6 @@ end
 
 local gui = makeUI()
 
--- 右CtrlでUI表示切替
 local UserInputService = game:GetService("UserInputService")
 UserInputService.InputBegan:Connect(function(input, processed)
   if processed then return end
@@ -763,22 +907,436 @@ UserInputService.InputBegan:Connect(function(input, processed)
   end
 end)
 
-setclipboard("name=" .. MOD_NAME .. "\\nparts=" .. #rawParts .. "\\nneed=" .. countNeedId())
-print("[MY TOY MOD] loaded / executor=" .. identifyexecutor())
-print("parts=" .. #rawParts .. " / need=" .. countNeedId())
+setclipboard("name=" .. MOD_NAME .. "\\nparts=" .. countNeedId() .. "\\nneed=" .. countNeedId())
+print("[MY TOY MOD COLLECT] loaded / executor=" .. identifyexecutor())
+print("need=" .. countNeedId())
 `;
 }
 
+/* ===== フルリグ（3D出現＋IK＋anim） ===== */
+function generateFullRigLuau(ex){
+  // parts配列（type/pos/rot/bone）
+  const partsLua = ex.parts.map(p =>
+    `  { id=${JSON.stringify(p.id)}, type=${JSON.stringify(p.type)}, bone=${JSON.stringify(p.bone)}, size={${p.size.join(',')}}, pos={${p.pos.join(',')}}, rot={${p.rot.join(',')}} }`
+  ).join(',\n');
+
+  // bones配列（id/parent/pos/rot）
+  const bonesLua = ex.bones.map(b => {
+    const par = b.parent ? JSON.stringify(b.parent) : 'nil';
+    return `  { id=${JSON.stringify(b.id)}, parent=${par}, pos={${(b.pos||[0,0,0]).join(',')}}, rot={${(b.rot||[0,0,0]).join(',')}} }`;
+  }).join(',\n');
+
+  // anim配列
+  const animLua = ex.anims.map((a,i) => {
+    const ax = (typeof a.axis === 'string')
+      ? `Vector3.new(${a.axis==='x'?'1,0,0':a.axis==='y'?'0,1,0':'0,0,1'})`
+      : 'Vector3.new(0,1,0)';
+    return `  { bone=${JSON.stringify(a.bone)}, type=${JSON.stringify(a.type||'swing')}, axis=${ax}, amp=${a.amp||30}, speed=${a.speed||1} }`;
+  }).join(',\n') || '';
+
+  // ik配列
+  const ikLua = ex.ik.map(ik => {
+    const tgt = ik.target || [0,0,0];
+    return `  { upperBone=${JSON.stringify(ik.upperBone||'')}, lowerBone=${JSON.stringify(ik.lowerBone||'')}, footBone=${JSON.stringify(ik.footBone||'')}, target=Vector3.new(${tgt.join(',')}), stride=${ik.stride||2}, stepHeight=${ik.stepHeight||1.5}, speed=${ik.speed||1}, phase=${ik.phase||0} }`;
+  }).join(',\n') || '';
+
+  // 必要数
+  const needById = {};
+  ex.parts.forEach(p => { needById[p.type] = (needById[p.type]||0)+1; });
+  const needLua = Object.entries(needById).map(([k,v]) => `  [${JSON.stringify(k)}] = ${v},`).join('\n');
+
+  const warns = state.warnings || [];
+  const warnComment = warns.length
+    ? '\n-- ===== 制約警告 =====\n' + warns.map(w => '-- ' + w).join('\n') + '\n'
+    : '';
+
+  $('luau-out').value = `-- FTAP といMOD フルリグ: ${ex.name}
+-- モード: フルリグ（3D出現＋bone階層＋IK＋anim＋収集UI）
+-- 使用API: getgenv / setclipboard / identifyexecutor / game:GetService / Instance.new / task / CFrame / Vector3
+-- パーツ数: ${ex.parts.length}個（70〜90内） / ボーン: ${ex.bones.length} / anim: ${ex.anims.length} / ik: ${ex.ik.length}
+${warnComment}
+local genv = getgenv()
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local MOD_NAME = ${JSON.stringify(ex.name)}
+
+local PARTS = {
+${partsLua}
+}
+local BONES = {
+${bonesLua}
+}
+local ANIMS = {
+${animLua}
+}
+local IKS = {
+${ikLua}
+}
+local NEED_BY_TYPE = {
+${needLua}
+}
+
+genv.__TOY_MOD = genv.__TOY_MOD or {}
+genv.__TOY_MOD.owned = genv.__TOY_MOD.owned or {}
+genv.__TOY_MOD.completed = genv.__TOY_MOD.completed or false
+genv.__TOY_MOD.model = genv.__TOY_MOD.model
+genv.__TOY_MOD.boneMap = genv.__TOY_MOD.boneMap or {}
+genv.__TOY_MOD.partMap = genv.__TOY_MOD.partMap or {}
+
+local function countNeed()
+  local t = 0
+  for _, n in pairs(NEED_BY_TYPE) do t = t + n end
+  return t
+end
+local function countOwned()
+  local t = 0
+  for tp, n in pairs(NEED_BY_TYPE) do
+    t = t + math.min(genv.__TOY_MOD.owned[tp] or 0, n)
+  end
+  return t
+end
+local function isComplete()
+  for tp, n in pairs(NEED_BY_TYPE) do
+    if (genv.__TOY_MOD.owned[tp] or 0) < n then return false end
+  end
+  return true
+end
+
+local function colorFromType(tp)
+  local t = string.lower(tostring(tp))
+  if string.find(t, "pallet") then return Color3.fromRGB(196,164,124) end
+  if string.find(t, "ladder") then return Color3.fromRGB(234,215,198) end
+  if string.find(t, "tetracube") then return Color3.fromRGB(86,190,190) end
+  if string.find(t, "tractor") then return Color3.fromRGB(168,53,49) end
+  if string.find(t, "glass") then return Color3.fromRGB(27,42,53) end
+  if string.find(t, "hay") then return Color3.fromRGB(226,193,136) end
+  if string.find(t, "crate") or string.find(t, "wood") then return Color3.fromRGB(181,177,157) end
+  if string.find(t, "anvil") or string.find(t, "metal") then return Color3.fromRGB(91,93,105) end
+  if string.find(t, "light") or string.find(t, "ball") then return Color3.fromRGB(192,96,208) end
+  return Color3.fromRGB(150,150,150)
+end
+
+-- 既存モデル削除
+if genv.__TOY_MOD.model and genv.__TOY_MOD.model.Parent then
+  pcall(function() genv.__TOY_MOD.model:Destroy() end)
+end
+genv.__TOY_MOD.boneMap = {}
+genv.__TOY_MOD.partMap = {}
+
+local model = Instance.new("Model")
+model.Name = "ToyMod_" .. MOD_NAME
+model.Parent = Workspace
+genv.__TOY_MOD.model = model
+
+-- bone構築
+local function buildBone(b)
+  if genv.__TOY_MOD.boneMap[b.id] then return genv.__TOY_MOD.boneMap[b.id] end
+  local p = Instance.new("Part")
+  p.Name = "BONE_" .. b.id
+  p.Anchored = true
+  p.CanCollide = false
+  p.Transparency = 1
+  p.Size = Vector3.new(0.1, 0.1, 0.1)
+  p.CFrame = CFrame.new(b.pos[1], b.pos[2], b.pos[3])
+    * CFrame.fromEulerAnglesYXZ(math.rad(b.rot[1]), math.rad(b.rot[2]), math.rad(b.rot[3]))
+  p.Parent = model
+  genv.__TOY_MOD.boneMap[b.id] = p
+  return p
+end
+
+for _, b in ipairs(BONES) do
+  local parentBone = b.parent and genv.__TOY_MOD.boneMap[b.parent] or nil
+  local p = buildBone(b)
+  if parentBone then
+    p.CFrame = parentBone.CFrame * CFrame.new(b.pos[1], b.pos[2], b.pos[3])
+  end
+end
+
+-- part構築（boneにparent）
+local function getBoneCF(boneId)
+  local b = genv.__TOY_MOD.boneMap[boneId]
+  if b then return b.CFrame end
+  return CFrame.new()
+end
+
+for _, pt in ipairs(PARTS) do
+  local part = Instance.new("Part")
+  part.Name = pt.id
+  part.Anchored = true
+  part.CanCollide = false
+  part.Material = Enum.Material.SmoothPlastic
+  part.Color = colorFromType(pt.type)
+  part.Size = Vector3.new(pt.size[1], pt.size[2], pt.size[3])
+  local bCF = getBoneCF(pt.bone)
+  part.CFrame = bCF * CFrame.new(pt.pos[1], pt.pos[2], pt.pos[3])
+    * CFrame.fromEulerAnglesYXZ(math.rad(pt.rot[1]), math.rad(pt.rot[2]), math.rad(pt.rot[3]))
+  part.Parent = model
+  genv.__TOY_MOD.partMap[pt.id] = part
+end
+
+-- アニメーションループ
+if genv.__TOY_MOD.animConn then
+  pcall(function() genv.__TOY_MOD.animConn:Disconnect() end)
+end
+local t0 = tick()
+genv.__TOY_MOD.animConn = RunService.Heartbeat:Connect(function()
+  local t = tick() - t0
+  for _, a in ipairs(ANIMS) do
+    local b = genv.__TOY_MOD.boneMap[a.bone]
+    if b then
+      local base = b:GetAttribute("BaseCFrame") or b.CFrame
+      if not b:GetAttribute("BaseCFrame") then
+        b:SetAttribute("BaseCFrame", b.CFrame)
+      end
+      local val = 0
+      if a.type == "spin" then val = (t * a.speed * 360) % 360
+      elseif a.type == "swing" then val = math.sin(t * a.speed * math.pi * 2) * a.amp
+      elseif a.type == "breathe" then val = math.sin(t * a.speed * math.pi) * a.amp * 0.3
+      else val = math.sin(t * a.speed * math.pi * 2) * a.amp * 0.5 end
+      local rCF = CFrame.fromAxisAngle(a.axis, math.rad(val))
+      local p = base.Position
+      b.CFrame = CFrame.new(p) * rCF * (base - p)
+    end
+  end
+  -- IK
+  for _, ik in ipairs(IKS) do
+    local foot = genv.__TOY_MOD.boneMap[ik.footBone]
+    if foot then
+      local phase = (t * ik.speed + ik.phase) % 1
+      local offY = math.max(0, math.sin(phase * math.pi * 2)) * ik.stepHeight
+      local offZ = math.sin(phase * math.pi * 2) * ik.stride
+      local base = foot:GetAttribute("BaseCFrame") or foot.CFrame
+      if not foot:GetAttribute("BaseCFrame") then foot:SetAttribute("BaseCFrame", foot.CFrame) end
+      foot.CFrame = CFrame.new(ik.target.X, ik.target.Y + offY, ik.target.Z + offZ)
+    end
+  end
+end)
+
+-- 収集UI
+local function makeUI()
+  local pg = player:WaitForChild("PlayerGui")
+  local old = pg:FindFirstChild("ToyModUI")
+  if old then old:Destroy() end
+
+  local gui = Instance.new("ScreenGui")
+  gui.Name = "ToyModUI"
+  gui.ResetOnSpawn = false
+  gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+  gui.Parent = pg
+
+  local frame = Instance.new("Frame")
+  frame.Name = "Main"
+  frame.Size = UDim2.new(0, 340, 0, 480)
+  frame.Position = UDim2.new(0, 16, 0, 70)
+  frame.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+  frame.BorderSizePixel = 0
+  frame.Parent = gui
+
+  local title = Instance.new("TextLabel")
+  title.Size = UDim2.new(1, 0, 0, 36)
+  title.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+  title.BorderSizePixel = 0
+  title.Text = "🎒 " .. MOD_NAME
+  title.TextColor3 = Color3.fromRGB(220, 255, 200)
+  title.TextScaled = true
+  title.Font = Enum.Font.GothamBold
+  title.Parent = frame
+
+  local closeBtn = Instance.new("TextButton")
+  closeBtn.Size = UDim2.new(0, 30, 0, 30)
+  closeBtn.Position = UDim2.new(1, -34, 0, 3)
+  closeBtn.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
+  closeBtn.BorderSizePixel = 0
+  closeBtn.Text = "×"
+  closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+  closeBtn.Font = Enum.Font.GothamBold
+  closeBtn.TextSize = 16
+  closeBtn.Parent = frame
+  closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
+
+  local barBg = Instance.new("Frame")
+  barBg.Size = UDim2.new(1, -16, 0, 14)
+  barBg.Position = UDim2.new(0, 8, 0, 44)
+  barBg.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+  barBg.BorderSizePixel = 0
+  barBg.Parent = frame
+
+  local barFill = Instance.new("Frame")
+  barFill.Size = UDim2.new(0, 0, 1, 0)
+  barFill.BackgroundColor3 = Color3.fromRGB(80, 220, 120)
+  barFill.BorderSizePixel = 0
+  barFill.Parent = barBg
+
+  local totalLabel = Instance.new("TextLabel")
+  totalLabel.Size = UDim2.new(1, -16, 0, 22)
+  totalLabel.Position = UDim2.new(0, 8, 0, 60)
+  totalLabel.BackgroundTransparency = 1
+  totalLabel.TextColor3 = Color3.fromRGB(255, 220, 120)
+  totalLabel.TextXAlignment = Enum.TextXAlignment.Left
+  totalLabel.Font = Enum.Font.Gotham
+  totalLabel.TextSize = 13
+  totalLabel.Parent = frame
+
+  local scroll = Instance.new("ScrollingFrame")
+  scroll.Size = UDim2.new(1, -16, 1, -180)
+  scroll.Position = UDim2.new(0, 8, 0, 88)
+  scroll.BackgroundTransparency = 1
+  scroll.BorderSizePixel = 0
+  scroll.ScrollBarThickness = 6
+  scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+  scroll.Parent = frame
+
+  local listLayout = Instance.new("UIListLayout")
+  listLayout.Padding = UDim.new(0, 4)
+  listLayout.SortOrder = Enum.SortOrder.Name
+  listLayout.Parent = scroll
+
+  local addBtn = Instance.new("TextButton")
+  addBtn.Size = UDim2.new(1, -16, 0, 34)
+  addBtn.Position = UDim2.new(0, 8, 1, -44)
+  addBtn.BackgroundColor3 = Color3.fromRGB(60, 180, 90)
+  addBtn.BorderSizePixel = 0
+  addBtn.Text = "＋ 拾った"
+  addBtn.TextColor3 = Color3.fromRGB(10, 10, 10)
+  addBtn.Font = Enum.Font.GothamBold
+  addBtn.TextSize = 14
+  addBtn.Parent = frame
+
+  local function refresh()
+    for _, c in ipairs(scroll:GetChildren()) do
+      if c:IsA("Frame") then c:Destroy() end
+    end
+    local list = {}
+    for tp, n in pairs(NEED_BY_TYPE) do
+      local have = genv.__TOY_MOD.owned[tp] or 0
+      table.insert(list, { tp = tp, have = have, need = n })
+    end
+    table.sort(list, function(a,b) return a.tp < b.tp end)
+
+    local y = 0
+    for _, item in ipairs(list) do
+      local done = item.have >= item.need
+      local row = Instance.new("Frame")
+      row.Size = UDim2.new(1, 0, 0, 24)
+      row.Position = UDim2.new(0, 0, 0, y)
+      row.BackgroundColor3 = done and Color3.fromRGB(35, 70, 45) or Color3.fromRGB(45, 35, 35)
+      row.BorderSizePixel = 0
+      row.Parent = scroll
+
+      local lbl = Instance.new("TextLabel")
+      lbl.Size = UDim2.new(1, -8, 1, 0)
+      lbl.Position = UDim2.new(0, 6, 0, 0)
+      lbl.BackgroundTransparency = 1
+      lbl.Text = string.format("%s  %d/%d %s", item.tp, item.have, item.need, done and "✓" or "")
+      lbl.TextColor3 = done and Color3.fromRGB(140, 255, 160) or Color3.fromRGB(255, 180, 180)
+      lbl.TextXAlignment = Enum.TextXAlignment.Left
+      lbl.Font = Enum.Font.Code
+      lbl.TextSize = 12
+      lbl.Parent = row
+
+      y = y + 28
+    end
+    scroll.CanvasSize = UDim2.new(0, 0, 0, y)
+
+    local owned = countOwned()
+    local need = countNeed()
+    totalLabel.Text = string.format("所持 %d / 必要 %d (%.0f%%)", owned, need, need > 0 and (owned/need*100) or 0)
+    barFill.Size = UDim2.new(need > 0 and math.clamp(owned/need, 0, 1) or 0, 0, 1, 0)
+
+    if not genv.__TOY_MOD.completed and isComplete() then
+      genv.__TOY_MOD.completed = true
+      local doneGui = Instance.new("ScreenGui")
+      doneGui.Name = "ToyModComplete"
+      doneGui.ResetOnSpawn = false
+      doneGui.Parent = pg
+      local doneFrame = Instance.new("Frame")
+      doneFrame.Size = UDim2.new(0, 320, 0, 80)
+      doneFrame.Position = UDim2.new(0.5, -160, 0, 120)
+      doneFrame.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
+      doneFrame.BorderSizePixel = 0
+      doneFrame.Parent = doneGui
+      local doneLbl = Instance.new("TextLabel")
+      doneLbl.Size = UDim2.new(1, 0, 1, 0)
+      doneLbl.BackgroundTransparency = 1
+      doneLbl.Text = "🎉 " .. MOD_NAME .. " 完成！"
+      doneLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+      doneLbl.Font = Enum.Font.GothamBold
+      doneLbl.TextScaled = true
+      doneLbl.Parent = doneFrame
+      task.delay(4, function()
+        if doneGui then doneGui:Destroy() end
+      end)
+    end
+  end
+
+  addBtn.MouseButton1Click:Connect(function()
+    for tp, n in pairs(NEED_BY_TYPE) do
+      local have = genv.__TOY_MOD.owned[tp] or 0
+      if have < n then
+        genv.__TOY_MOD.owned[tp] = have + 1
+        break
+      end
+    end
+    refresh()
+  end)
+
+  refresh()
+  return gui
+end
+
+local gui = makeUI()
+
+setclipboard("name=" .. MOD_NAME .. "\\nparts=" .. #PARTS .. "\\nneed=" .. countNeed())
+print("[MY TOY MOD FULL] loaded / executor=" .. identifyexecutor())
+print("parts=" .. #PARTS .. " / bones=" .. #BONES .. " / need=" .. countNeed())
+`;
+}
+
+/* ================= モード切替 ================= */
+$('mode-collect').onclick = () => {
+  state.luauMode = 'collect';
+  $('mode-collect').classList.add('on');
+  $('mode-full').classList.remove('on');
+  generateLuau();
+  $('status3').textContent = '✓ 収集UIモードに切替';
+};
+$('mode-full').onclick = () => {
+  state.luauMode = 'full';
+  $('mode-full').classList.add('on');
+  $('mode-collect').classList.remove('on');
+  generateLuau();
+  $('status3').textContent = '✓ フルリグモードに切替（3D出現＋IK＋anim）';
+};
+
 $('btn-luau').onclick = async () => {
   generateLuau();
+  const val = $('luau-out').value;
+  if (val.startsWith('-- ❌')) {
+    $('status3').textContent = '✗ 生成不可（パーツ数違反）。先にJSONを修正してください。';
+    return;
+  }
   try {
-    await navigator.clipboard.writeText($('luau-out').value);
+    await navigator.clipboard.writeText(val);
     $('status3').textContent = '✓ コピー。エグゼキューターに貼り付けて実行';
   } catch {
     $('status3').textContent = '✗ コピー失敗。手動でコピーしてください';
   }
 };
-/* ================= プロンプト（本家準拠・選択TOY） ================= */
+
+$('btn-luau-regen').onclick = () => {
+  generateLuau();
+  const val = $('luau-out').value;
+  if (val.startsWith('-- ❌')) {
+    $('status3').textContent = '✗ 生成不可（パーツ数違反）';
+  } else {
+    $('status3').textContent = '✓ 再生成完了（' + state.luauMode + 'モード）';
+  }
+};
+
+/* ================= プロンプト ================= */
 function renderToyList(filter){
   const list = $('toy-list');
   list.innerHTML = '';
@@ -795,7 +1353,7 @@ function renderToyList(filter){
       updateSelectedToys();
     };
     const span = document.createElement('span');
-    span.textContent = `${t.id} [${t.cat}] ${t.jp}`;
+    span.textContent = `${t.id} [${t.cat}] ${t.jp} ${t.w}×${t.h}×${t.d}`;
     row.appendChild(cb); row.appendChild(span);
     list.appendChild(row);
   });
@@ -808,9 +1366,11 @@ $('toy-search').oninput = e => renderToyList(e.target.value);
 
 function buildPrompt(){
   const chosen = TOY_CATALOG.filter(t => selectedToys.has(t.id));
-  const toyLines = chosen.map(t =>
-    `  - ${t.id}（${t.cat} / ${t.jp}）: 実寸 w${t.w} × h${t.h} × d${t.d} st, mat=${t.mat}, colors=${t.colors}, axis=${t.axis}, sp=${t.sp}`
-  ).join('\n');
+  const toyLines = chosen.map(t => {
+    const off = t.offset && (t.offset[0]||t.offset[1]||t.offset[2]) ? ` / offset[${t.offset.join(',')}]` : '';
+    const fix = t.axisFix ? ` / axisFix[${t.axisFix.join(',')}]` : '';
+    return `  - ${t.id}（${t.cat}/${t.jp}）: w${t.w}×h${t.h}×d${t.d} st, sp${t.sp}, mat=${t.mat}, colors=${t.colors}, axis=${t.axis}${off}${fix}`;
+  }).join('\n');
   return `あなたはRoblox（FTAP）の3D空間構造・関節リグ・逆運動学(IK)に精通した専門3Dモデラーです。
 以下の選択された${chosen.length}種類の実寸TOYパーツの type / pos / rot だけを組み合わせて、360度どの角度から見ても立体的で自然に動く「${$('modname').value || '二足歩行ブレードメカ'}」の完成JSON（展開後 70〜90個）を一発で作成してください。
 
@@ -821,28 +1381,42 @@ function buildPrompt(){
 HTMLや3Dアーティファクトは作らず、そのまま読み込める完成JSONのみを出力（途中省略 ... やコメント // は厳禁）。
 
 # パーツ実寸・座標系（Roblox YXZ準拠）
-- 単位＝スタッド(st)、回転＝度(deg)（YXZ順）。
-- 座標軸: +Y=上（地面 Y=0）、+X=右、-Z=正面・前方。
+- 寸法は X×Y×Z、単位はスタッド(st)。サイズ変更・色変更はできない。
+- 座標: +Y=上、+X=右、-Z=正面。回転は度で [rx,ry,rz]、適用順は Y→X→Z。
+- type にはIDを一字一句そのまま使う。カタログに無いIDを作らない。
+- オフセットがある物は「見た目の中心 = pos + 回転後のオフセット」と解釈【推定】。
+- axisFix がある物は rot ゼロ時に自動適用される。
 - 使用可能パーツ:
 ${toyLines}
 
 # 厳守
-- 展開後 70〜90個
+- 展開後 70〜90個（repeat=count個、mirror=2倍、両方=2×count個で逆算）
 - states・actions は省略
-- 傾きゼロ
+- 傾きゼロ（axisFix由来の回転は除く）
 - 品質5原則（隙間ゼロ・接地Y>=0.35・正面-Z・足裏X>=±5.6・空中孤立ゼロ）
 - 3層造形（芯＋多層外装＋エッジ装飾）
 - repeat/mirrorで高密度に
 - X=0中央パーツに mirror:true 禁止
+- 接続部は0.3〜0.9 st重ねる。同じ面で重なる場合は0.35〜0.75 stずらす。
+- 左右対称の軸は X=0。
+- 車輪など回す部品は bones に入れ、部品の中心を回転軸に合わせる。
+- 指定できるのは type / pos / rot と配置用の項目だけ。color・material・scale は書かない。
 
 # 使えるJSON仕様
-- mode: vehicle/static/follow
-- movement: {fly, trail, bobAmp, bobSpeed}
-- bones（parent, pos, rot, mirror, anim, aim, spring, limits, constraint）
+- title, mode(vehicle/static/follow), movement{fly,trail,bobAmp,bobSpeed}
+- bones（id, parent, pos, rot, mirror, anim, aim, spring, limits, constraint）
 - parts（type, bone, group, pos, rot, mirror, repeat{count,posStep,rotStep or radialCenter,radialAxis,angleStep}）
 - ik（upperBone, lowerBone, footBone, target, pole, stride, stepHeight, speed, phase, groundSnap, keepFootLevel, mirror）
 - anim（type: swing/spin/slide/wave/breathe/figure8/orbit、trigger、axis、amp、speed、mirrorPhase）
 - 出力手順: 設計ブループリント検算 → 品質セルフチェック → 完全JSONコードブロック
+
+# 注意事項（未確認扱い・自己責任・変更されうる仕様）
+5. repeat の radialCenter 指定時、angleStep は度。radialAxis は y/x/z のいずれか。
+6. mirror:true は X=0中央のパーツ・ボーンには絶対に付けない。
+7. 傾きゼロ: pos は [x,y,z]、rot は [0,0,0] 以外を入れない（axisFix自動適用対象は除く）。
+8. 接地Y>=0.35: 足裏パーツの pos[1] は 0.35 以上、空中孤立パーツは禁止。
+9. パーツ数は repeat/mirror 展開後の合計が 70〜90 に収まるよう逆算して設計する。
+10. 出力JSONはそのまま My TOY MOD Studio の JSON タブに貼って読み込める単一オブジェクト（title, mode, movement, bones, parts, ik, anim を含む）。
 `;
 }
 
@@ -850,7 +1424,7 @@ $('btn-prompt').onclick = async () => {
   const prompt = buildPrompt();
   try {
     await navigator.clipboard.writeText(prompt);
-    $('status').textContent = '✓ AI指示文をコピー';
+    $('status').textContent = '✓ AI指示文をコピー（注意事項5〜10含む）';
   } catch {
     $('status').textContent = '✗ コピー失敗。手動でコピーしてください';
   }
