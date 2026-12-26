@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>My TOY MOD Studio</title>
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { background:#111; color:#ddd; font-family:system-ui,sans-serif; margin:0; padding:10px; font-size:14px; }
+  h1 { font-size:15px; margin:0 0 8px; }
+  .stack { display:flex; flex-direction:column; gap:8px; }
+  .card { background:#1b1b1b; border:1px solid #333; border-radius:10px; padding:10px; }
+  .card h2 { font-size:12px; color:#8f8; margin:0 0 6px; }
+  label { font-size:11px; color:#888; display:block; margin-top:6px; }
+  input, textarea, button {
+    width:100%; margin-top:4px; padding:10px; background:#222; color:#ddd;
+    border:1px solid #444; border-radius:8px; font-family:monospace; font-size:13px;
+  }
+  button { cursor:pointer; background:#2d4; color:#000; font-weight:bold; border:none; padding:12px; }
+  button.alt { background:#48f; color:#fff; }
+  textarea { min-height:80px; resize:vertical; }
+  #viewport { width:100%; height:220px; background:#0a0a0a; border-radius:8px; overflow:hidden; position:relative; }
+  #viewport canvas { display:block; }
+  #vpmsg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+            color:#666; font-size:12px; text-align:center; padding:10px; }
+  #status, #status2, #status3 { font-size:11px; color:#2d4; margin-top:6px; min-height:14px; }
+  #timelabel { font-size:11px; color:#888; }
+  input[type=range] { padding:0; }
+  .tabs { display:flex; gap:4px; margin-bottom:6px; }
+  .tabs button { flex:1; background:#333; color:#ddd; font-size:12px; padding:8px; font-weight:normal; }
+  .tabs button.on { background:#2d4; color:#000; font-weight:bold; }
+  .pane { display:none; }
+  .pane.on { display:block; }
+  #toy-list { max-height:180px; overflow:auto; border:1px solid #333; border-radius:8px; padding:6px; background:#181818; }
+  #toy-list label { display:flex; align-items:center; gap:6px; font-size:11px; color:#ccc; padding:2px 0; cursor:pointer; margin:0; }
+  #toy-list input[type=checkbox] { width:auto; margin:0; }
+  #toy-selected { font-size:11px; color:#8f8; margin-top:4px; word-break:break-all; }
+  @media (min-width:900px) {
+    body { padding:16px; }
+    .wrap { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+    #viewport { height:360px; }
+  }
+</style>
+</head>
+<body>
+<h1>My TOY MOD Studio</h1>
+
+<div class="stack">
+
+  <div class="card">
+    <h2>3D確認（ドラッグ回転）</h2>
+    <div id="viewport"><div id="vpmsg">3D読み込み中…</div></div>
+    <div style="margin-top:6px">
+      <span id="timelabel">motion time: 0.00</span>
+      <input type="range" id="timeslider" min="0" max="1" step="0.01" value="0">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <button class="on" data-tab="make">作る</button>
+      <button data-tab="json">JSON</button>
+      <button data-tab="luau">Luau</button>
+    </div>
+
+    <div class="pane on" id="tab-make">
+      <label>MOD名</label>
+      <input id="modname" placeholder="例: 二足歩行ブレードメカ">
+      <label>作りたいといMODの説明（モチーフ）</label>
+      <textarea id="req" placeholder="例: 二足歩行ブレードメカ"></textarea>
+
+      <label>使うTOYを選択（カタログ106種＋基本2種）</label>
+      <input id="toy-search" placeholder="名前/IDで検索" style="margin-bottom:4px">
+      <div id="toy-list"></div>
+      <div id="toy-selected"></div>
+
+      <button id="btn-prompt">AI指示文をコピー（クロード用）</button>
+      <div id="status"></div>
+    </div>
+
+    <div class="pane" id="tab-json">
+      <label>AIが返したJSONを貼り付け</label>
+      <textarea id="json-in" placeholder="ここにJSONを貼り付け"></textarea>
+      <button id="btn-json-load">読み込んで3D反映</button>
+      <div id="status2"></div>
+    </div>
+
+    <div class="pane" id="tab-luau">
+      <label>エグゼキューター用Luau</label>
+      <textarea id="luau-out" readonly style="min-height:200px"></textarea>
+      <button class="alt" id="btn-luau">Luauをコピー</button>
+      <div id="status3"></div>
+    </div>
+  </div>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+/* ================= 状態 ================= */
+const PART_DEFAULTS = {
+  board: { size:[4,0.4,2],   rotation:[0,0,0] },
+  truss: { size:[0.4,2,0.4], rotation:[0,0,0] },
+  bone:  { size:[0.6,0.6,0.6], rotation:[0,0,0] },
+};
+const state = { name:'untitled', parts:[], motions:[], combo:[] };
+const $ = id => document.getElementById(id);
+
+/* ================= TOYカタログ ================= */
+const TOY_CATALOG = [
+  { id:"PalletLightBrown", cat:"基本", jp:"木製パレット板", w:10.2, h:0.58, d:10.2, off:"-", mat:"WoodPlanks", colors:"#c4a47c", axis:"板", sp:5 },
+  { id:"LadderLightBrown", cat:"基本", jp:"木製ハシゴ", w:3.4, h:0.68, d:20.0, off:"-", mat:"WoodPlanks", colors:"#ead7c6", axis:"Z長", sp:5 },
+  { id:"TetracubeI", cat:"ブロック", jp:"テトラキューブ I（水色）", w:1.75, h:7, d:1.75, off:"-", mat:"SmoothPlastic", colors:"#56bebe", axis:"Y縦", sp:5 },
+  { id:"TetracubeJ", cat:"ブロック", jp:"テトラキューブ J（青）", w:3.5, h:5.25, d:1.75, off:"0.88/0/0", mat:"SmoothPlastic", colors:"#373795", axis:"Y縦", sp:5 },
+  { id:"TetracubeL", cat:"ブロック", jp:"テトラキューブ L（橙）", w:3.5, h:5.25, d:1.75, off:"-0.87/0/0", mat:"SmoothPlastic", colors:"#c6603a", axis:"Y縦", sp:5 },
+  { id:"TetracubeO", cat:"ブロック", jp:"テトラキューブ O（黄）", w:3.5, h:3.5, d:1.75, off:"-", mat:"SmoothPlastic", colors:"#d5b43f", axis:"Y縦", sp:5 },
+  { id:"TetracubeS", cat:"ブロック", jp:"テトラキューブ S（緑）", w:5.25, h:3.5, d:1.75, off:"-0.87/0.88/0", mat:"SmoothPlastic", colors:"#62ca4b", axis:"X長", sp:5 },
+  { id:"TetracubeT", cat:"ブロック", jp:"テトラキューブ T（紫）", w:5.25, h:3.5, d:1.75, off:"0/-0.87/0", mat:"SmoothPlastic", colors:"#7049a2", axis:"X長", sp:5 },
+  { id:"TetracubeZ", cat:"ブロック", jp:"テトラキューブ Z（赤）", w:5.25, h:3.5, d:1.75, off:"0.88/0.88/0", mat:"SmoothPlastic", colors:"#ad3933", axis:"X長", sp:5 },
+  { id:"GlassBoxGray", cat:"ブロック", jp:"ガラスボックス（灰）", w:9, h:8.25, d:9, off:"0/3.63/0", mat:"Glass", colors:"#1b2a35/#423f3a", axis:"立方/球", sp:5 },
+  { id:"BoxCrateWood", cat:"ブロック", jp:"木箱（クレート）", w:4, h:2.04, d:3, off:"0/0.9/0", mat:"WoodPlanks", colors:"#b5b19d", axis:"X横", sp:5 },
+  { id:"DiceBig", cat:"ブロック", jp:"大きなサイコロ", w:3.75, h:3.75, d:3.75, off:"-", mat:"SmoothPlastic", colors:"#ffffff", axis:"立方/球", sp:5 },
+  { id:"HayBale", cat:"ブロック", jp:"干し草ブロック", w:4, h:2, d:2, off:"-", mat:"Grass", colors:"#e2c188/#2c6475", axis:"X長", sp:5 },
+  { id:"RollerGrayPurple", cat:"ブロック", jp:"回転ローラー（紫）", w:10.55, h:11.05, d:7.13, off:"0.04/2.4/-1.55", mat:"Slate", colors:"#887f8c/#bbb3b2", axis:"Y縦", sp:10 },
+  { id:"PlayhouseGingerbread", cat:"ブロック", jp:"お菓子の家（大型）", w:22.27, h:16.08, d:15.32, off:"-0.07/8.29/0", mat:"Sand", colors:"#866b50/#f1e9dc/#c84aa2/#c84a6e", axis:"X横", sp:15 },
+  { id:"AnvilGray", cat:"武器・道具", jp:"金床（アンビル）", w:4.5, h:10.25, d:4, off:"-0.25/0/0", mat:"Metal", colors:"#5b5d69", axis:"Y縦", sp:5 },
+  { id:"ToolCleaver", cat:"武器・道具", jp:"肉切り包丁", w:2, h:1.38, d:0.13, off:"0.25/-0.06/0", mat:"Metal", colors:"#958988/#cacbd1", axis:"X長", sp:5 },
+  { id:"ToolDiggingForkRusty", cat:"武器・道具", jp:"錆びた熊手フォーク", w:0.96, h:3.35, d:1.03, off:"0.4/-1.19/0", mat:"Slate", colors:"#a25e3c/#303d48/#78655a", axis:"Y縦", sp:5 },
+  { id:"ToolPickaxe", cat:"武器・道具", jp:"ツルハシ", w:0.75, h:2.48, d:2.48, off:"-0.94/0/0", mat:"Metal", colors:"#635f62", axis:"Y縦", sp:5 },
+  { id:"FireExtinguisher", cat:"武器・道具", jp:"消火器", w:2.58, h:0.97, d:0.98, off:"0.49/0/0", mat:"Metal", colors:"#a3a2a5/#635f62", axis:"X長", sp:10 },
+  { id:"BucketPaint", cat:"武器・道具", jp:"ペンキのバケツ", w:2.44, h:3.13, d:2.24, off:"0/0.47/0.24", mat:"SmoothPlastic", colors:"#8b99a5/#a3a2a5/#dbdadd", axis:"Y縦", sp:5 },
+  { id:"FlyingToyHelicopter", cat:"乗り物・機械", jp:"ミニヘリコプター", w:3.69, h:2.13, d:2.92, off:"-0.39/-0.87/0", mat:"Plastic", colors:"#4bd79a/#bdffe2", axis:"X横", sp:10 },
+  { id:"FlyingToyUfo", cat:"乗り物・機械", jp:"UFO（空飛ぶ円盤）", w:2.02, h:7.07, d:7.07, off:"-0.63/0/0", mat:"Metal", colors:"#9fa1ac/#000000/#787878/#5e5e5e", axis:"Y縦", sp:10 },
+  { id:"PaperPlane", cat:"乗り物・機械", jp:"紙飛行機", w:3.48, h:4.33, d:5.93, off:"-0.34/1.05/0.3", mat:"Plastic", colors:"#e7e7ec", axis:"Z奥", sp:5 },
+  { id:"TractorGreen", cat:"乗り物・機械", jp:"トラクター（緑）", w:9.43, h:8.06, d:6.24, off:"-0.59/1.72/0", mat:"Metal", colors:"#111111/#4b974b/#8b8a8c/#1b2a35", axis:"X横", sp:10 },
+  { id:"TractorOrange", cat:"乗り物・機械", jp:"トラクター（橙）", w:9.43, h:8.06, d:6.24, off:"-0.59/1.72/0", mat:"Metal", colors:"#111111/#e76d44/#a3a2a5/#1b2a35", axis:"X横", sp:10 },
+  { id:"TractorRed", cat:"乗り物・機械", jp:"トラクター（赤）", w:9.43, h:8.06, d:6.24, off:"-0.59/1.72/0", mat:"Metal", colors:"#111111/#a83531/#5b5d69/#1b2a35", axis:"X横", sp:10 },
+  { id:"SantaSleigh", cat:"乗り物・機械", jp:"サンタのソリ", w:10.26, h:4.39, d:5.25, off:"-0.59/0.45/0", mat:"Glass", colors:"#dca97d/#ae4240/#682927/#cfa986", axis:"X長", sp:5 },
+  { id:"Airhorn", cat:"乗り物・機械", jp:"エアホーン", w:1.28, h:1.5, d:1.5, off:"-0.13/-0.42/-0.42", mat:"SmoothPlastic", colors:"#9f332f/#e7e7ec/#4b2626", axis:"立方/球", sp:5 },
+  { id:"CreatureBlobman", cat:"動物・キャラ", jp:"ブロブマン（大型）", w:21.39, h:9.23, d:3.68, off:"-0.24/-1.47/-0.45", mat:"Fabric", colors:"#a3a2a5", axis:"X長", sp:25 },
+  { id:"ToyAnimalBear", cat:"動物・キャラ", jp:"クマのぬいぐるみ", w:2.68, h:2.82, d:2.36, off:"-0.04/0.41/-0.44", mat:"Fabric", colors:"#694433", axis:"立方/球", sp:10 },
+  { id:"ToyAnimalDuck", cat:"動物・キャラ", jp:"アヒルのおもちゃ", w:2.15, h:2.29, d:3.09, off:"0.01/0.52/-0.08", mat:"Plastic", colors:"#ffb000", axis:"Z奥", sp:10 },
+  { id:"ToyAnimalFrog", cat:"動物・キャラ", jp:"カエルのおもちゃ", w:3.17, h:3.12, d:3.47, off:"0.02/-0.14/-0.02", mat:"Metal", colors:"#3a7d15", axis:"立方/球", sp:10 },
+  { id:"ToyAnimalTiger", cat:"動物・キャラ", jp:"トラのぬいぐるみ", w:3.14, h:4.34, d:3.89, off:"-0.3/0.29/0.1", mat:"Fabric", colors:"#d5733d", axis:"Y縦", sp:10 },
+  { id:"ToyAnimalUnicorn", cat:"動物・キャラ", jp:"ユニコーンのぬいぐるみ", w:3.21, h:2.81, d:1.49, off:"-0.08/0.72/0.43", mat:"Fabric", colors:"#b480ff", axis:"X横", sp:10 },
+  { id:"YouDecoy", cat:"動物・キャラ", jp:"分身デコイ（人型）", w:4.03, h:5.29, d:1.29, off:"0.01/-0.36/0.14", mat:"Plastic", colors:"#01090d/#a3a2a5", axis:"Y縦", sp:10 },
+  { id:"YouFigurine", cat:"動物・キャラ", jp:"自分のフィギュア", w:2.29, h:1.84, d:0.84, off:"2.86/-0.02/0.12", mat:"SmoothPlastic", colors:"#a3a2a5/#01090d", axis:"X横", sp:10 },
+  { id:"YouLittle", cat:"動物・キャラ", jp:"ミニアバター人形", w:2.17, h:2.87, d:0.82, off:"-0.1/-0.04/0.16", mat:"Plastic", colors:"#01090d/#a3a2a5", axis:"Y縦", sp:15 },
+  { id:"BallMagicLight", cat:"照明・家電", jp:"魔法の光球", w:3, h:3, d:3, off:"-", mat:"Neon", colors:"#5fc0ff", axis:"発光/立方/球", sp:10 },
+  { id:"Boombox", cat:"照明・家電", jp:"ラジカセ", w:5.25, h:3.18, d:2.69, off:"0/0.47/-0.18", mat:"Plastic", colors:"#426bbf/#414246/#5b5d69", axis:"X長", sp:5 },
+  { id:"ClockAlarm", cat:"照明・家電", jp:"目覚まし時計", w:1.5, h:0.75, d:1, off:"0/-0.31/0", mat:"Plastic", colors:"#393534/#585250/#1b2a35", axis:"X長", sp:5 },
+  { id:"ComputerLaptopOld", cat:"照明・家電", jp:"ノートパソコン", w:3.25, h:2.06, d:2.59, off:"0/0.91/0.36", mat:"Plastic", colors:"#1d1d1e/#2c2c2d/#1b2a35/#666667", axis:"X横", sp:5 },
+  { id:"FactoryLight", cat:"照明・家電", jp:"工場ライト（暖色）", w:1.5, h:0.94, d:0.94, off:"-0.59/0/0", mat:"Glass", colors:"#ffcc99/#8f4c2a/#562424", axis:"X長", sp:10 },
+  { id:"LightLampGray", cat:"照明・家電", jp:"スタンドランプ（灰）", w:2, h:5.88, d:2, off:"0/1.69/0", mat:"Metal", colors:"#69665c/#e2dcbc", axis:"Y縦", sp:10 },
+  { id:"MidiMaker", cat:"照明・家電", jp:"MIDIシーケンサー", w:4.5, h:3, d:4.88, off:"0/1/0.31", mat:"Plastic", colors:"#844331/#b46543/#aa5500", axis:"Z奥", sp:15 },
+  { id:"TelevisionFlatscreen", cat:"照明・家電", jp:"薄型テレビ", w:6.25, h:4.25, d:1.14, off:"0/-0.31/0.07", mat:"Plastic", colors:"#383838/#1b2a35", axis:"X長", sp:5 },
+  { id:"TelevisionGray", cat:"照明・家電", jp:"ブラウン管テレビ", w:3, h:3, d:3.03, off:"0/0/-1.36", mat:"Plastic", colors:"#a3a2a5/#1b2a35", axis:"立方/球", sp:5 },
+  { id:"FridgeBlack", cat:"照明・家電", jp:"冷蔵庫（黒）", w:4.62, h:8.25, d:5.1, off:"2.24/-0.12/0", mat:"Glass", colors:"#f8f8f8/#1b2a35/#cacbd1/#5b5d69", axis:"Y縦", sp:10 },
+  { id:"OvenDarkGray", cat:"照明・家電", jp:"オーブンレンジ（濃灰）", w:4, h:3.44, d:2.75, off:"0/1.72/-0.25", mat:"Metal", colors:"#5b5d69/#1b2a35/#69665c/#a3a2a5", axis:"X横", sp:5 },
+  { id:"OvenMicrowaveWhite", cat:"照明・家電", jp:"電子レンジ（白）", w:3.42, h:2.38, d:2.66, off:"-0.36/0/1.12", mat:"SmoothPlastic", colors:"#98999e/#1b2a35/#5b5d69/#ffffe4", axis:"X横", sp:5 },
+  { id:"OvenRusty", cat:"照明・家電", jp:"錆びたオーブン", w:4.13, h:2.44, d:3.11, off:"0/1.22/-0.43", mat:"Slate", colors:"#a25e3c/#1b2a35/#69665c/#d7c59a", axis:"X横", sp:5 },
+  { id:"ArmChairBlue", cat:"家具", jp:"アームチェア（青）", w:3, h:4, d:4.75, off:"-0.94/1.44/-0.12", mat:"Plastic", colors:"#31506d/#694028", axis:"Z奥", sp:5 },
+  { id:"ArmChairDarkGray", cat:"家具", jp:"アームチェア（濃灰）", w:3, h:5.34, d:4.84, off:"0.88/0.29/0", mat:"Plastic", colors:"#51535e/#1b2a35/#d3d3e5", axis:"Y縦", sp:5 },
+  { id:"ArmChairPink", cat:"家具", jp:"アームチェア（桃）", w:3, h:5.51, d:5.27, off:"1.38/0.69/0", mat:"Plastic", colors:"#dd6363/#eaaa8e", axis:"Y縦", sp:5 },
+  { id:"ArmChairWhite", cat:"家具", jp:"アームチェア（白）", w:3, h:4, d:4.5, off:"0.88/-0.25/0", mat:"Plastic", colors:"#decfcf/#6c584b", axis:"Z奥", sp:5 },
+  { id:"CouchBlue", cat:"家具", jp:"ソファ（青）", w:3, h:4, d:10.75, off:"-0.94/1.44/-0.12", mat:"Plastic", colors:"#31506d/#694028", axis:"Z長", sp:5 },
+  { id:"CouchDarkGray", cat:"家具", jp:"ソファ（濃灰）", w:3, h:6.09, d:10.84, off:"0.25/2.58/0", mat:"Plastic", colors:"#51535e/#1b2a35/#d3d3e5", axis:"Z長", sp:5 },
+  { id:"CouchPink", cat:"家具", jp:"ソファ（桃）", w:3, h:5.63, d:11.27, off:"1.38/0.69/0", mat:"Plastic", colors:"#dd6363/#eaaa8e", axis:"Z長", sp:5 },
+  { id:"CouchWhite", cat:"家具", jp:"ソファ（白）", w:3, h:4, d:10.5, off:"0.88/-0.25/0", mat:"Plastic", colors:"#decfcf/#6c584b", axis:"Z長", sp:5 },
+  { id:"BedBlanketBlue", cat:"家具", jp:"ベッド（青毛布）", w:8.52, h:2.67, d:5.96, off:"-0.2/1.78/0", mat:"Plastic", colors:"#e5e4df/#80bbdb/#bbb3b2", axis:"X長", sp:5 },
+  { id:"BedFramedOrange", cat:"家具", jp:"木枠ベッド（橙）", w:8.25, h:4.75, d:6.25, off:"0/1.19/0", mat:"Wood", colors:"#af9483/#eab892/#e2e1d9/#5a4c42", axis:"X横", sp:5 },
+  { id:"BedFuton", cat:"家具", jp:"布団ベッド", w:5.25, h:1.07, d:8.38, off:"0/0.22/-0.06", mat:"Plastic", colors:"#cfae66/#bbb3b2/#562424/#e5e4df", axis:"Z長", sp:5 },
+  { id:"BathroomShower", cat:"家具", jp:"シャワーブース", w:5.28, h:6.58, d:4.97, off:"0.14/0.04/-2.39", mat:"Glass", colors:"#fdfbff/#a07c6d/#3e2d1f", axis:"Y縦", sp:5 },
+  { id:"BathroomSink", cat:"家具", jp:"洗面台", w:3.57, h:3.13, d:4, off:"-1.16/0.03/0", mat:"Glass", colors:"#e7e7ec/#d2c9c2/#ecf1ff/#3d3e42", axis:"Z奥", sp:5 },
+  { id:"ToiletWhite", cat:"家具", jp:"洋式トイレ（白）", w:3.69, h:3.31, d:3.19, off:"-0.34/0.09/0.09", mat:"Glass", colors:"#e7e7ec/#7c6652/#cacbd1", axis:"立方/球", sp:5 },
+  { id:"CounterCorner", cat:"家具", jp:"キッチン角カウンター", w:3.13, h:2.5, d:3.13, off:"0/-1.06/0", mat:"Wood", colors:"#eac5aa/#d2c9c2/#b8bcc7", axis:"X横", sp:5 },
+  { id:"CounterStraight", cat:"家具", jp:"キッチンカウンター", w:4, h:2.5, d:3.13, off:"0/-1.12/0", mat:"Wood", colors:"#eac5aa/#d2c9c2/#b8bcc7", axis:"X横", sp:5 },
+  { id:"DrawerLightBrown", cat:"家具", jp:"大型木製チェスト", w:9, h:9, d:16.51, off:"0/0/-8.76", mat:"Wood", colors:"#ead7c6/#cacbd1", axis:"Z長", sp:5 },
+  { id:"FutureAngularDesk", cat:"家具", jp:"近未来デスク", w:2.5, h:9.02, d:9.71, off:"-0.12/1.24/0.96", mat:"Glass", colors:"#334453/#1d334b/#da8541", axis:"Z奥", sp:10 },
+  { id:"ChildrensChair", cat:"家具", jp:"キッズチェア（黄）", w:2.97, h:4.63, d:1.98, off:"0/0.66/-0.5", mat:"Plastic", colors:"#d5b43f", axis:"Y縦", sp:5 },
+  { id:"ChildrensCouch", cat:"家具", jp:"キッズソファ（青）", w:7.43, h:4.63, d:1.98, off:"0/0.66/-0.5", mat:"Plastic", colors:"#373795", axis:"X長", sp:5 },
+  { id:"ChildrensDesk", cat:"家具", jp:"キッズデスク", w:7.58, h:3.25, d:3.56, off:"0/-1.29/0", mat:"Plastic", colors:"#1b2a35/#ad3933/#d5b43f/#373795", axis:"X長", sp:5 },
+  { id:"ChildrensShelf", cat:"家具", jp:"キッズ本棚", w:8.42, h:10, d:3.33, off:"0/2.19/0", mat:"Plastic", colors:"#a1332f/#373795/#d5b43f", axis:"Y縦", sp:5 },
+  { id:"ChildrensTable", cat:"家具", jp:"キッズテーブル", w:7.62, h:2.77, d:4.62, off:"0/-1.5/0", mat:"Plastic", colors:"#d5b43f/#373795", axis:"X長", sp:5 },
+  { id:"ChildrensTableBench", cat:"家具", jp:"キッズベンチ（赤）", w:5.92, h:2.13, d:2.58, off:"0/0/-1.06", mat:"Plastic", colors:"#a1332f", axis:"X長", sp:5 },
+  { id:"ChildrensTableBenchSmall", cat:"家具", jp:"キッズ小ベンチ（黄）", w:2.13, h:2.13, d:2.58, off:"0/0/-1.06", mat:"Plastic", colors:"#d5b43f", axis:"立方/球", sp:5 },
+  { id:"FactoryChair", cat:"家具", jp:"工場チェア", w:2.51, h:4.49, d:2.97, off:"-0.07/-0.53/0", mat:"Metal", colors:"#9fa1ac/#69665c/#c7ac78", axis:"Y縦", sp:5 },
+  { id:"FactoryCouch", cat:"家具", jp:"工場ソファ", w:6.74, h:3.97, d:3.27, off:"0/0.1/-0.05", mat:"Plastic", colors:"#c7ac78/#a0844f/#69665c", axis:"X長", sp:5 },
+  { id:"FactoryDesk", cat:"家具", jp:"工場デスク", w:7.66, h:3.69, d:3.01, off:"0/-0.94/0", mat:"Plastic", colors:"#c7ac78/#69665c", axis:"X長", sp:5 },
+  { id:"FactoryDeskMini", cat:"家具", jp:"工場ミニデスク", w:1.64, h:2.75, d:1.97, off:"0/-1.47/0", mat:"Metal", colors:"#69665c", axis:"Y縦", sp:5 },
+  { id:"FactoryShelf", cat:"家具", jp:"工場スチール棚", w:4.55, h:7.37, d:1.75, off:"-0.05/3.78/0", mat:"Metal", colors:"#69665c", axis:"Y縦", sp:5 },
+  { id:"FactoryTable", cat:"家具", jp:"工場作業テーブル", w:5.55, h:2.88, d:8.63, off:"0/-1.33/0", mat:"Metal", colors:"#69665c/#c7ac78", axis:"Z長", sp:5 },
+  { id:"JapaneseBanner", cat:"家具", jp:"和風のぼり旗", w:2, h:7, d:0.5, off:"0/0.5/0.19", mat:"SmoothPlastic", colors:"#f8f8f8/#844d2b/#ffb000", axis:"Y縦", sp:5 },
+  { id:"JapaneseBench", cat:"家具", jp:"和風ベンチ", w:5.88, h:2, d:2.25, off:"0/-0.81/0", mat:"Plastic", colors:"#dcc06c/#a05f35", axis:"X長", sp:5 },
+  { id:"JapaneseChair", cat:"家具", jp:"和風チェア", w:2.58, h:2.68, d:3.6, off:"0.55/-0.15/0", mat:"Plastic", colors:"#dcc06c/#ac964b/#a05f35/#f8d96d", axis:"Z奥", sp:5 },
+  { id:"JapaneseDresser", cat:"家具", jp:"和風タンス", w:6.5, h:3.25, d:2.88, off:"0/1.38/0", mat:"Wood", colors:"#844d2b/#dcc06c/#282828", axis:"X長", sp:5 },
+  { id:"JapaneseShelf", cat:"家具", jp:"和風飾り棚", w:6, h:7, d:2.88, off:"0/2.56/0", mat:"Plastic", colors:"#dcbb6e/#a05f35", axis:"Y縦", sp:5 },
+  { id:"NormalBench", cat:"家具", jp:"公園ベンチ", w:6.33, h:2.21, d:2.35, off:"0/0/-1.1", mat:"Wood", colors:"#7c6359/#aba89e", axis:"X長", sp:5 },
+  { id:"NormalCabinet", cat:"家具", jp:"木製キャビネット", w:9, h:5.79, d:3.86, off:"-0.43/0/1.72", mat:"Wood", colors:"#987654/#527cae/#cc8e69/#694028", axis:"X長", sp:5 },
+  { id:"NormalDesk", cat:"家具", jp:"木製デスク", w:1.95, h:9.61, d:4.76, off:"-0.04/-4.68/-0.85", mat:"Wood", colors:"#987654", axis:"Y縦", sp:5 },
+  { id:"NormalShelves", cat:"家具", jp:"木製本棚", w:8.59, h:2.46, d:5.73, off:"0/1.33/0", mat:"Wood", colors:"#987654", axis:"X長", sp:5 },
+  { id:"SpookyBench", cat:"家具", jp:"ホラーベンチ", w:5.7, h:1.5, d:2.15, off:"0/-0.6/-0.01", mat:"Salt", colors:"#564236/#6c584b", axis:"X長", sp:5 },
+  { id:"SpookyCabinet", cat:"家具", jp:"ホラーキャビネット", w:7.28, h:6.27, d:3.47, off:"0/-3.01/0", mat:"Plastic", colors:"#3d1733/#613d70/#564236/#27170e", axis:"X横", sp:5 },
+  { id:"SpookyChair", cat:"家具", jp:"ホラーチェア", w:5.5, h:2.75, d:3, off:"-0.67/-0.92/0", mat:"Salt", colors:"#564236/#613d70", axis:"X長", sp:5 },
+  { id:"SpookyDesk", cat:"家具", jp:"ホラーデスク", w:10, h:3, d:3.5, off:"0/-1.37/-0.12", mat:"Salt", colors:"#564236/#613d70/#6c584b/#27170e", axis:"X長", sp:5 },
+  { id:"SpookyShelf", cat:"家具", jp:"ホラー本棚", w:6.02, h:2.36, d:8.11, off:"-0.06/-1.11/0", mat:"Salt", colors:"#564236", axis:"平置板", sp:5 },
+  { id:"SpookyStool", cat:"家具", jp:"ホラースツール", w:0.97, h:1.69, d:1.54, off:"0.76/0/0", mat:"Salt", colors:"#564236", axis:"Y縦", sp:5 },
+  { id:"SpookyTable", cat:"家具", jp:"ホラーテーブル", w:9.25, h:3, d:5.63, off:"0.38/-1.31/-0.06", mat:"Salt", colors:"#6c584b/#564236", axis:"X長", sp:5 },
+  { id:"TableLunchTable", cat:"家具", jp:"学食テーブル", w:12.75, h:2.88, d:7, off:"0/-1.19/0", mat:"SmoothPlastic", colors:"#635f62/#9fadc0/#1b2a35", axis:"X長", sp:5 },
+  { id:"TableSmallLabTable", cat:"家具", jp:"実験室ミニテーブル", w:5.13, h:2.13, d:3.13, off:"0/-1.25/0", mat:"Wood", colors:"#935731/#1b2a35", axis:"X長", sp:5 },
+  { id:"TableWoodFourLegsBrown", cat:"家具", jp:"木製ダイニングテーブル", w:11.95, h:5.45, d:2.5, off:"0/-0.12/-1.44", mat:"WoodPlanks", colors:"#6c584b", axis:"X長", sp:5 },
+  { id:"TableWoodTwoLegs", cat:"家具", jp:"木製ロングテーブル", w:9.75, h:4, d:2, off:"-0.12/0.13/-1.19", mat:"Wood", colors:"#baa985", axis:"X長", sp:5 },
+  { id:"InstrumentBrassBugle", cat:"楽器", jp:"ラッパ（ビューグル）", w:2.72, h:1.41, d:3.04, off:"0.28/0/0", mat:"Metal", colors:"#d3805d/#ffbd70/#3d2c1b", axis:"Z奥", sp:5 },
+  { id:"BallBasketball", cat:"小物", jp:"バスケットボール", w:3.63, h:3.63, d:3.63, off:"-", mat:"Plastic", colors:"#bd4e38", axis:"立方/球", sp:10 },
+  { id:"BellBig", cat:"小物", jp:"大きな鐘", w:1.27, h:5.05, d:2.79, off:"0.02/0.12/-0.77", mat:"Metal", colors:"#69665c", axis:"Y縦", sp:5 },
+  { id:"BellSmall", cat:"小物", jp:"小さなベル（金）", w:0.78, h:1.64, d:0.64, off:"-0.17/0.02/0.1", mat:"Glass", colors:"#f8db83", axis:"Y縦", sp:5 },
+  { id:"BookNormal", cat:"小物", jp:"本（赤）", w:2, h:1.38, d:0.75, off:"0/0/0.19", mat:"Plastic", colors:"#ece2d3/#662a2a", axis:"X長", sp:5 },
+  { id:"FanPaper", cat:"小物", jp:"扇子（センス）", w:0.39, h:5.75, d:5.5, off:"0/-0.94/0.69", mat:"Plastic", colors:"#e7e7ec/#d8d8dc/#995e39", axis:"Y縦", sp:5 },
+];
+const selectedToys = new Set(["PalletLightBrown","LadderLightBrown"]);
+
+/* ================= ボタン配線 ================= */
+document.querySelectorAll('.tabs button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
+    document.querySelectorAll('.pane').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    $('tab-' + b.dataset.tab).classList.add('on');
+  };
+});
+
+$('btn-prompt').onclick = async () => {
+  state.name = $('modname').value || state.name;
+  const prompt = buildPrompt();
+  try {
+    await navigator.clipboard.writeText(prompt);
+    $('status').textContent = '✓ AI指示文をコピー。クロードに貼り付け';
+  } catch {
+    $('status').textContent = '✗ コピー失敗。長押しで手動コピーしてください';
+  }
+};
+
+$('btn-json-load').onclick = () => {
+  try {
+    loadJson(JSON.parse($('json-in').value));
+    $('status2').textContent = '✓ 読み込み→3D反映';
+  } catch(e){
+    $('status2').textContent = '✗ JSON解析失敗: ' + e.message;
+  }
+};
+
+$('btn-luau').onclick = async () => {
+  generateLuau();
+  try {
+    await navigator.clipboard.writeText($('luau-out').value);
+    $('status3').textContent = '✓ コピー。エグゼキューターに貼り付けて実行';
+  } catch {
+    $('status3').textContent = '✗ コピー失敗。手動でコピーしてください';
+  }
+};
+
+$('timeslider').oninput = e => {
+  if (window.__V) window.__V.applyTime(parseFloat(e.target.value));
+  else $('timelabel').textContent = 'motion time: ' + parseFloat(e.target.value).toFixed(2);
+};
+
+/* ================= TOY選択UI ================= */
+function renderToyList(filter){
+  const list = $('toy-list');
+  list.innerHTML = '';
+  const f = (filter || '').toLowerCase();
+  TOY_CATALOG.filter(t =>
+    !f || t.id.toLowerCase().includes(f) || t.jp.toLowerCase().includes(f) || t.cat.toLowerCase().includes(f)
+  ).forEach(t => {
+    const row = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = selectedToys.has(t.id);
+    cb.onchange = () => {
+      if (cb.checked) selectedToys.add(t.id); else selectedToys.delete(t.id);
+      updateSelectedToys();
+    };
+    const span = document.createElement('span');
+    span.textContent = `${t.id} [${t.cat}] ${t.jp}`;
+    row.appendChild(cb); row.appendChild(span);
+    list.appendChild(row);
+  });
+}
+function updateSelectedToys(){
+  const arr = [...selectedToys];
+  $('toy-selected').textContent = '選択中: ' + (arr.length ? arr.join(', ') : 'なし');
+}
+$('toy-search').oninput = e => renderToyList(e.target.value);
+
+/* ================= プロンプト生成 ================= */
+function buildPrompt(){
+  const chosen = TOY_CATALOG.filter(t => selectedToys.has(t.id));
+  const toyLines = chosen.map(t =>
+    `  - **${t.id}**（${t.cat} / ${t.jp}）: 実寸 w${t.w} × h${t.h} × d${t.d} st, 重心off=${t.off}, mat=${t.mat}, colors=${t.colors}, axis=${t.axis}, sp=${t.sp}`
+  ).join('\n');
+
+  return `あなたはRoblox（FTAP）の3D空間構造・関節リグ・逆運動学(IK)に精通した専門3Dモデラーです。
+以下の**選択された${chosen.length}種類の実寸TOYパーツ**の type / pos / rot だけを組み合わせて、360度どの角度から見ても立体的で自然に動く「${state.name || '二足歩行ブレードメカ'}」の完成JSON（**展開後 70〜90個**）を一発で作成してください。
+
+# 【作成するモチーフ】
+「${$('req').value || state.name || '二足歩行ブレードメカ'}」
+
+# 【出力方式：一発JSON出力（HTML・アーティファクト不要）】
+- HTMLや3Dアーティファクトは作らず、最初からそのまま読み込める完成JSONを一発で出力してください（途中省略 ... やコメント // は厳禁）。
+
+# 【パーツ実寸・座標系（Roblox YXZ準拠・超重要）】
+- 単位＝スタッド(st)、回転＝度(deg)（YXZ順＝Y→X→Z）。
+- 座標軸: +Y=上（地面 Y = 0）、+X=右、-Z=正面・前方。
+- 使用可能パーツ（実寸固定・color/material/scale指定禁止・下記 id を完全一致で使用すること）:
+${toyLines}
+
+# 【厳守するパーツ数・実機制約・品質5原則】
+- 目標パーツ数: mirror・repeat 展開後の合計実パーツ数は必ず【下限 70個〜目標 75〜90個 / 上限 90個厳守】。
+- 攻撃技・変形ギミックは不要: states・actions は出力せず省略。
+- 傾きゼロ・角度一定: 本体のRoll/Pitch傾きは入れない。
+- 品質5原則:
+  (1) 垂直ハシゴ(±10.0)端の足裏/天井板は中心から 10.0〜10.1 st 離し突き抜け防止
+  (2) 静止時＋歩行IK・回転アニメ中も全頂点 Y >= 0（足裏中心 Y >= 0.35）
+  (3) spin 回転ハシゴは回転軸と直交させて串刺し自転防止
+  (4) 本体から 0.75 st 以上離れた空中孤立パーツゼロ
+  (5) 左右の足裏板(幅10.2)は X = ±5.6 以上離して中央衝突を回避
+- プロ品質3層造形: 芯フレーム＋多層外装(±15°〜60°の傾斜面取り)＋エッジ装飾。ただの箱組み厳禁。
+- パーツ端点接続の座標計算: 実寸の半分から計算し、接続部は 0.3〜0.9 st 重ねる。
+- ハシゴ＆マクロ多用途活用: repeat＋mirror で肋骨・放熱フィン・翼桁・砲身束・関節ガードまで高密度に。
+- Zファイティング防止: 重ねるパーツは厚み方向へ 0.35〜0.75 st ずらすか 3°〜10° 角度差。
+- スケール＆配置: X=0 左右対称・Z≈0 中心・正面 -Z・足裏中心 Y >= 0.35。
+
+# 【使えるJSON仕様】
+1. mode: "vehicle" / "static" / "follow"。movement: { "fly": false, "trail": false, "bobAmp": 0.35, "bobSpeed": 6.0 }
+2. bones ＋ パーツ "bone": "<id>"
+3. 2ボーンIK歩行 (ik): 静止時の股関節〜足先距離を L1+L2 の 85〜92% に。
+4. カメラ視点追従 (aim): 頭部・首・砲塔に設定。
+5. 基本アニメーション (anim): type: swing/spin/slide/wave/breathe/figure8/orbit、trigger: always/move/idle/sprint/air/turn。左右同時羽ばたきは mirrorPhase:false。
+6. constraint / limits / spring: constraint は bones 専用。
+7. マクロ展開: mirror 1行=2個 / repeat 1行=N個 / repeat+mirror 1行=2×N個。X=0 の中央パーツに mirror:true 禁止。
+
+# 【出力手順：設計ブループリント検算 → 品質セルフチェック → 完全JSON出力】
+1. JSONを書き始める前に、部位ごとのパーツ配分・合計検算・品質チェックを出力すること。
+2. すぐ下に完全なJSONコードブロック（json ... ）を途中省略せず出力すること（コメント //、color、anims、不要な技 states/actions 厳禁）。
+`;
+}
+
+/* ================= JSON読み込み ================= */
+function loadJson(data){
+  if(!data || typeof data !== 'object') throw new Error('JSONオブジェクトではありません');
+  state.name = data.name || 'untitled';
+  state.parts = Array.isArray(data.parts) ? data.parts : [];
+  state.motions = Array.isArray(data.motions) ? data.motions : [];
+  state.combo = Array.isArray(data.combo) ? data.combo : [];
+  $('modname').value = state.name;
+  if (window.__V) window.__V.rebuild();
+  generateLuau();
+}
+
+/* ================= Luau生成 ================= */
+function generateLuau(){
+  const data = { name:state.name, parts:state.parts, motions:state.motions, combo:state.combo };
+  const parts = data.parts.map(p => `createPart({
+  id = ${JSON.stringify(p.id)},
+  type = ${JSON.stringify(p.type)},
+  size = {${p.size.join(', ')}},
+  position = {${p.position.join(', ')}},
+  rotation = {${p.rotation.join(', ')}},
+  parent = ${p.parent ? JSON.stringify(p.parent) : 'nil'},
+})`).join('\n');
+
+  const motions = data.motions.map(m => `addMotion({
+  time = ${m.time},
+  partId = ${JSON.stringify(m.partId)},
+  pos = {${m.pos.join(', ')}},
+  rot = {${m.rot.join(', ')}},
+})`).join('\n');
+
+  const combo = data.combo.map(c => `addCombo({ hit = ${c.hit}, damage = ${c.damage}, range = ${c.range}, motionIndex = ${c.motionIndex} })`).join('\n');
+
+  $('luau-out').value = `-- FTAP といMOD バンドル: ${data.name}
+local genv = getgenv()
+genv.__TOY_MOD = { parts = {}, motions = {}, combo = {}, name = ${JSON.stringify(data.name)} }
+
+local function createPart(t) genv.__TOY_MOD.parts[t.id] = t end
+local function addMotion(m) table.insert(genv.__TOY_MOD.motions, m) end
+local function addCombo(c) table.insert(genv.__TOY_MOD.combo, c) end
+
+${parts}
+
+${motions}
+
+${combo}
+
+local count = 0
+for _ in pairs(genv.__TOY_MOD.parts) do count = count + 1 end
+
+local summary = "name=" .. genv.__TOY_MOD.name ..
+  "\\nparts=" .. count ..
+  "\\nmotions=" .. #genv.__TOY_MOD.motions ..
+  "\\ncombo=" .. #genv.__TOY_MOD.combo
+setclipboard(summary)
+print("[MY TOY MOD] loaded / executor=" .. identifyexecutor())
+print(summary)
+`;
+}
+
+/* ================= 3D ================= */
+(function init3D(){
+  const msg = $('vpmsg');
+  if (typeof THREE === 'undefined') {
+    msg.textContent = '3Dライブラリ読み込み失敗（ネット接続を確認）。ボタン機能は使えます。';
+    return;
+  }
+  try {
+    const container = $('viewport');
+    const renderer = new THREE.WebGLRenderer({ antialias:true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    container.appendChild(renderer.domElement);
+    msg.style.display = 'none';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a0a);
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
+    camera.position.set(10,10,10);
+
+    scene.add(new THREE.GridHelper(30,30,0x333333,0x222222));
+    scene.add(new THREE.AmbientLight(0xffffff,0.6));
+    const dir = new THREE.DirectionalLight(0xffffff,1.0);
+    dir.position.set(10,20,10); scene.add(dir);
+
+    const group = new THREE.Group(); scene.add(group);
+    const meshes = {}; const baseTf = {};
+
+    function colorFor(t){ return t==='board'?0x8b5a2b : t==='truss'?0x2d4 : 0x48f; }
+
+    function clear(){
+      while(group.children.length){
+        const c = group.children.pop();
+        c.geometry && c.geometry.dispose();
+        c.material && c.material.dispose();
+      }
+      for(const k in meshes) delete meshes[k];
+      for(const k in baseTf) delete baseTf[k];
+    }
+
+    function rebuild(){
+      clear();
+      state.parts.forEach(p => {
+        const geo = new THREE.BoxGeometry(p.size[0],p.size[1],p.size[2]);
+        const mat = new THREE.MeshStandardMaterial({ color:colorFor(p.type), flatShading:true });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(p.position[0],p.position[1],p.position[2]);
+        mesh.rotation.set(
+          THREE.MathUtils.degToRad(p.rotation[0]),
+          THREE.MathUtils.degToRad(p.rotation[1]),
+          THREE.MathUtils.degToRad(p.rotation[2])
+        );
+        group.add(mesh);
+        meshes[p.id] = mesh;
+        baseTf[p.id] = { pos:mesh.position.clone(), rot:mesh.rotation.clone() };
+      });
+      updateSliderRange();
+      applyTime(parseFloat($('timeslider').value) || 0);
+    }
+
+    function updateSliderRange(){
+      const ms = state.motions || [];
+      const maxT = ms.length ? ms[ms.length-1].time : 1;
+      const s = $('timeslider');
+      s.max = Math.max(maxT, 0.01);
+      if (parseFloat(s.value) > maxT) s.value = 0;
+    }
+
+    function applyTime(t){
+      $('timelabel').textContent = 'motion time: ' + t.toFixed(2);
+      for(const id in meshes){
+        meshes[id].position.copy(baseTf[id].pos);
+        meshes[id].rotation.copy(baseTf[id].rot);
+      }
+      const byPart = {};
+      (state.motions||[]).forEach(m => { if(m.time <= t) byPart[m.partId] = m; });
+      for(const id in byPart){
+        const m = byPart[id], mesh = meshes[id];
+        if(!mesh) continue;
+        mesh.position.set(m.pos[0],m.pos[1],m.pos[2]);
+        mesh.rotation.set(
+          THREE.MathUtils.degToRad(m.rot[0]),
+          THREE.MathUtils.degToRad(m.rot[1]),
+          THREE.MathUtils.degToRad(m.rot[2])
+        );
+      }
+    }
+
+    let drag=false, px=0, py=0, yaw=0.7, pitch=0.6, dist=18;
+    function updateCam(){
+      camera.position.x = dist * Math.sin(yaw) * Math.cos(pitch);
+      camera.position.y = dist * Math.sin(pitch);
+      camera.position.z = dist * Math.cos(yaw) * Math.cos(pitch);
+      camera.lookAt(0,0,0);
+    }
+    updateCam();
+    const el = renderer.domElement;
+    el.addEventListener('pointerdown', e => { drag=true; px=e.clientX; py=e.clientY; });
+    window.addEventListener('pointerup', () => { drag=false; });
+    window.addEventListener('pointermove', e => {
+      if(!drag) return;
+      yaw   -= (e.clientX - px) * 0.01;
+      pitch += (e.clientY - py) * 0.01;
+      pitch = Math.max(-1.4, Math.min(1.4, pitch));
+      px = e.clientX; py = e.clientY;
+      updateCam();
+    });
+    el.addEventListener('wheel', e => {
+      e.preventDefault();
+      dist = Math.max(5, Math.min(60, dist + e.deltaY * 0.01));
+      updateCam();
+    }, { passive:false });
+
+    function resize(){
+      const w = container.clientWidth, h = container.clientHeight;
+      if(!w || !h) return;
+      renderer.setSize(w,h);
+      camera.aspect = w/h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+    new ResizeObserver(resize).observe(container);
+
+    (function animate(){
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    })();
+    setTimeout(resize, 50);
+
+    window.__V = { rebuild, applyTime };
+  } catch (err) {
+    msg.textContent = '3D初期化失敗: ' + err.message + '（ボタン機能は使えます）';
+  }
+})();
+
+/* ================= 初期化 ================= */
+renderToyList('');
+updateSelectedToys();
+generateLuau();
+</script>
+</body>
+</html>
